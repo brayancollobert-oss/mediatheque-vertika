@@ -1,0 +1,37 @@
+# Médiathèque Vertika
+
+Petite application de bureau (Windows) qui rassemble au même endroit toutes les vidéos Vertika : motions, reels et rushes d'escalade. On peut les parcourir par catégorie, les regarder, les télécharger et noter une demande de changement directement sur une image de la vidéo.
+
+## Ce qu'il faut
+
+- Windows 10 ou 11
+- [Node.js](https://nodejs.org) 18 ou plus récent
+- [ffmpeg](https://ffmpeg.org) (ffmpeg et ffprobe dans le PATH) pour les miniatures et les aperçus
+
+Aucune dépendance npm : pas besoin de `npm install`.
+
+## Lancer
+
+Double-clic sur `Lancer la médiathèque.vbs`. Le serveur local démarre en arrière-plan (port 4377) et la médiathèque s'ouvre dans une fenêtre dédiée. Le serveur s'arrête tout seul 20 minutes après la fermeture de la fenêtre.
+
+Ou à la main :
+
+```
+node server.mjs
+```
+
+puis ouvrir http://localhost:4377
+
+## Où il cherche les vidéos
+
+Le dossier `mediatheque` doit être placé dans `Bureau\motion-design\`. L'application lit ensuite :
+
+- `Bureau\motion-design\*\renders` (les motions)
+- `Bureau\Reels Style A - Résultats\reels\*` et `Bureau\Reels Style C - Motion\reels\*` (les reels)
+- les dossiers de rushes d'escalade de `motion-design`
+
+Les dossiers `cache/` (miniatures, aperçus) et `demandes/` sont créés tout seuls au premier lancement.
+
+## Droits
+
+© Vertika. Tous droits réservés. Le code est visible pour être consulté ; il ne peut être ni modifié, ni redistribué, ni réutilisé sans l'accord écrit de Vertika.

@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Médiathèque Vertika</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<aside class="side">
+  <div class="brand"><img src="/logo.png" alt=""><div><b>Médiathèque</b><span>Vertika</span></div></div>
+  <nav class="nav">
+    <button data-view="motions" class="on"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9z"/></svg>Motions<em id="n-motions"></em></button>
+    <button data-view="clips"><svg viewBox="0 0 24 24"><path d="M3 20l6-9 4 5 3-4 5 8z"/><circle cx="16" cy="6" r="2"/></svg>Clips de grimpe<em id="n-clips"></em></button>
+    <button data-view="requests"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4z"/></svg>Demandes<em id="n-req"></em></button>
+  </nav>
+  <div class="cats" id="cats"></div>
+  <div class="side-foot">
+    <div id="proxy" class="proxy"></div>
+    <button id="rescan" class="ghost"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>Actualiser</button>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="top">
+    <h1 id="view-title">Motions</h1>
+    <div class="tools">
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="q" placeholder="Rechercher…" autocomplete="off"></label>
+      <select id="sort"><option value="cat">Par catégorie</option><option value="new">Plus récents</option><option value="old">Plus anciens</option><option value="az">A → Z</option></select>
+    </div>
+  </header>
+  <section id="grid" class="grid-wrap"></section>
+</main>
+
+<!-- Lecteur -->
+<div id="player" class="player" hidden>
+  <div class="p-stage">
+    <div class="p-head">
+      <button class="icon" id="p-close" title="Fermer (Échap)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="p-title"><span id="p-cat"></span><b id="p-name"></b></div>
+      <div class="p-versions" id="p-versions"></div>
+    </div>
+    <div class="p-video" id="p-videobox">
+      <div class="vwrap" id="vwrap">
+        <video id="video" playsinline preload="auto"></video>
+        <div class="pins" id="pins"></div>
+        <div class="pin-hint" id="pin-hint">Clique sur l'image pour poser un repère · Échap pour arrêter</div>
+      </div>
+      <div class="loading" id="v-loading">Chargement…</div>
+    </div>
+    <div class="p-controls">
+      <button class="icon big" id="b-play" title="Lecture / pause (Espace)"><svg viewBox="0 0 24 24" id="i-play"><path d="M7 4l13 8-13 8z"/></svg></button>
+      <div class="time"><b id="t-cur">00:00,0</b> / <span id="t-dur">00:00,0</span></div>
+      <button class="icon" id="b-back" title="Image précédente (←)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button class="icon" id="b-fwd" title="Image suivante (→)"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <div class="seg">
+        <button data-rate="0.25">¼×</button><button data-rate="0.5">½×</button><button data-rate="1" class="on">1×</button><button data-rate="2">2×</button>
+      </div>
+      <button class="chip" id="b-loop" title="Boucler sur le passage (L)"><svg viewBox="0 0 24 24"><path d="M4 12a6 6 0 0 1 6-6h8l-3-3m3 3-3 3M20 12a6 6 0 0 1-6 6H6l3 3m-3-3 3-3"/></svg>Boucle</button>
+      <span class="grow"></span>
+      <button class="icon" id="b-mute" title="Son (M)"><svg viewBox="0 0 24 24" id="i-vol"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6"/></svg></button>
+    </div>
+    <div class="timeline" id="timeline">
+      <div class="strip" id="strip"></div>
+      <div class="sel" id="sel"><i class="h h0"></i><i class="h h1"></i><span id="sel-label"></span></div>
+      <div class="marks" id="marks"></div>
+      <div class="head" id="playhead"></div>
+      <div class="hover-t" id="hover-t"></div>
+    </div>
+    <div class="tl-hint">Clic = se placer · <b>glisser</b> sur la bande = sélectionner un passage · <kbd>I</kbd> début · <kbd>O</kbd> fin · <kbd>←</kbd><kbd>→</kbd> image par image</div>
+  </div>
+
+  <aside class="p-panel">
+    <div class="file">
+      <div class="file-path" id="p-path"></div>
+      <div class="file-meta" id="p-meta"></div>
+      <div class="file-btns">
+        <button class="ghost sm dl" id="b-save"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Télécharger</button>
+        <button class="ghost sm" id="b-reveal"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Ouvrir le dossier</button>
+        <button class="ghost sm" id="b-open"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg>Lecteur Windows</button>
+      </div>
+    </div>
+
+    <form class="ask" id="ask">
+      <h2 id="ask-title">Demander un changement</h2>
+      <div class="field">
+        <label>Passage</label>
+        <div class="range-row">
+          <div class="range-val" id="range-val">Toute la vidéo</div>
+          <button type="button" class="mini" id="b-in" title="Début du passage (I)">Début ici</button>
+          <button type="button" class="mini" id="b-out" title="Fin du passage (O)">Fin ici</button>
+          <button type="button" class="mini x" id="b-clear" title="Effacer la sélection">✕</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Repères sur l'image <small>(optionnel)</small></label>
+        <button type="button" class="pinbtn" id="b-pin"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg><span>Pointer un élément sur l'image</span><kbd>P</kbd></button>
+        <ol class="pin-list" id="pin-list"></ol>
+      </div>
+      <div class="field">
+        <label>Clip à intégrer <small>(optionnel)</small></label>
+        <div class="ins-list" id="ins-list"></div>
+        <button type="button" class="pinbtn ins" id="b-ins"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Choisir une autre vidéo à intégrer</span></button>
+      </div>
+      <div class="field" id="types-field">
+        <label>Type de changement</label>
+        <div class="types" id="types"></div>
+      </div>
+      <div class="field">
+        <label for="text" id="text-label">Ce que tu veux changer</label>
+        <textarea id="text" rows="5" placeholder="Ex. : le mot « jambes » arrive trop tôt, décale-le sur la voix. Mets le texte un peu plus haut."></textarea>
+      </div>
+      <button class="primary" type="submit" id="b-send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg>Envoyer à Claude</button>
+      <p class="ask-help">La demande part à Claude avec une capture annotée : elle est traitée automatiquement (sous ~30 min, tant que l'appli Claude est ouverte). Tu suis l'avancement dans l'onglet Demandes.</p>
+    </form>
+
+    <div class="prev">
+      <h3>Demandes sur cette vidéo</h3>
+      <div id="p-reqs" class="mini-reqs"></div>
+    </div>
+  </aside>
+</div>
+
+<!-- Choix d'une vidéo à intégrer -->
+<div id="picker" class="picker" hidden>
+  <div class="pk-box">
+    <div class="pk-head">
+      <b>Choisir la vidéo à intégrer</b>
+      <div class="seg" id="pk-kind"><button data-k="clips" class="on">Clips de grimpe</button><button data-k="motions">Motions</button></div>
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="pk-q" placeholder="Rechercher…" autocomplete="off"></label>
+      <button class="icon" id="pk-close" title="Fermer (Échap)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="pk-body">
+      <div class="pk-list" id="pk-list"></div>
+      <div class="pk-prev" id="pk-prev">
+        <div class="pk-empty" id="pk-empty">Clique sur une vidéo à gauche pour la voir et choisir le passage.</div>
+        <div class="pk-player" id="pk-player" hidden>
+          <div class="pk-title" id="pk-title"></div>
+          <div class="pk-video"><video id="video2" playsinline preload="auto"></video></div>
+          <div class="p-controls">
+            <button class="icon big" id="pk-play" type="button"><svg viewBox="0 0 24 24" id="pk-iplay"><path d="M7 4l13 8-13 8z"/></svg></button>
+            <div class="time"><b id="pk-cur">00:00,0</b> / <span id="pk-dur"></span></div>
+            <button class="icon" id="pk-back" type="button" title="Image précédente"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <button class="icon" id="pk-fwd" type="button" title="Image suivante"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+          </div>
+          <div class="timeline" id="pk-tl">
+            <div class="strip" id="pk-strip"></div>
+            <div class="sel" id="pk-sel"><i class="h h0"></i><i class="h h1"></i><span id="pk-sel-label"></span></div>
+            <div class="head" id="pk-head"></div>
+          </div>
+          <div class="range-row">
+            <div class="range-val" id="pk-range">Tout le clip</div>
+            <button type="button" class="mini" id="pk-in">Début ici</button>
+            <button type="button" class="mini" id="pk-out">Fin ici</button>
+            <button type="button" class="mini x" id="pk-clear" title="Prendre tout le clip">✕</button>
+          </div>
+          <input id="pk-note" class="pk-note" placeholder="Où / comment l'intégrer ? (optionnel, ex. en ralenti à la place du plan du mur)">
+          <button class="primary" type="button" id="pk-add"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Ajouter ce passage à la demande</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

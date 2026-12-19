@@ -1,0 +1,441 @@
+// Médiathèque Vertika — serveur local (aucune dépendance, Node 18+)
+// Lance : node server.mjs   → http://localhost:4377
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const PORT = 4377;
+const APP = path.dirname(fileURLToPath(import.meta.url));
+const PUB = path.join(APP, 'public');
+const CACHE = path.join(APP, 'cache');
+const DEM = path.join(APP, 'demandes');
+const DESK = path.resolve(APP, '..', '..');            // ...\Desktop
+const MD = path.join(DESK, 'motion-design');
+const SA = path.join(DESK, 'Reels Style A - Résultats');
+const SC = path.join(DESK, 'Reels Style C - Motion');
+for (const d of ['thumb', 'proxy', 'frame']) fs.mkdirSync(path.join(CACHE, d), { recursive: true });
+fs.mkdirSync(DEM, { recursive: true });
+
+const VIDEO = /\.(mp4|mov|m4v|webm)$/i;
+const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
+
+// ---------------------------------------------------------------- ffprobe (avec cache)
+const PROBE_FILE = path.join(CACHE, 'probe.json');
+let probeCache = {};
+try { probeCache = JSON.parse(fs.readFileSync(PROBE_FILE, 'utf8')); } catch {}
+function run(cmd, args) {
+  return new Promise((res) => {
+    const p = spawn(cmd, args, { windowsHide: true });
+    let out = '', err = '';
+    p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
+    p.on('close', code => res({ code, out, err }));
+    p.on('error', e => res({ code: -1, out: '', err: String(e) }));
+  });
+}
+async function probe(file, st) {
+  const key = file + '|' + st.size + '|' + st.mtimeMs;
+  if (probeCache[key]) return probeCache[key];
+  const r = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
+    'stream=codec_name,width,height:stream_side_data=rotation:format=duration', '-of', 'json', file]);
+  let info = { codec: '?', w: 0, h: 0, dur: 0 };
+  try {
+    const j = JSON.parse(r.out); const s = j.streams?.[0] || {};
+    let w = s.width || 0, h = s.height || 0;
+    const rot = Math.abs(Number(s.side_data_list?.find(x => x.rotation != null)?.rotation || 0));
+    if (rot === 90 || rot === 270) [w, h] = [h, w];
+    info = { codec: s.codec_name || '?', w, h, dur: Number(j.format?.duration || 0) };
+  } catch {}
+  probeCache[key] = info;
+  return info;
+}
+
+// ---------------------------------------------------------------- catalogue
+const EXCLUDE = new Set(['marco-01', 'Marco', 'lolotte en vidéo', 'examples', 'node_modules', 'mediatheque', 'STUDIO-V2', 'templates', 'patterns', 'renders']);
+const MOTION_CATS = ['Vertika · Style C (Motion)', 'Vertika · Style A', 'Vertika · Reels oct.–nov.', 'Climbeo', 'Clients & autres projets'];
+const CLIP_CATS = ['Vidéo escalade', 'Vidéo escalade 2', 'Escalade (WhatsApp)', 'Rushs des reels Vertika', 'Technique · bras tendus', 'Exercices matériel'];
+
+function motionCat(name, origin) {
+  if (origin === 'C') return MOTION_CATS[0];
+  if (origin === 'A') return MOTION_CATS[1];
+  if (/^climbeo/i.test(name)) return 'Climbeo';
+  if (/^vertika-(motion-test|3-erreurs|pumped|fin)/i.test(name)) return MOTION_CATS[0];
+  if (/^style-a/i.test(name)) return MOTION_CATS[1];
+  if (/^(vertika-1\d|affiliation)/i.test(name)) return MOTION_CATS[2];
+  return MOTION_CATS[4];
+}
+const pretty = s => { s = s.replace(/^\d+[-_ ]+/, '').replace(/[-_]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
+const TITLES = {
+  'agents-immo': 'Agents immobiliers', 'maison-rhuys': 'Maison Rhuys', 'villa-panorama': 'Villa Panorama',
+  'mavelo-presentation': 'Mavelo · présentation', 'mavelo-voix': 'Mavelo · version voix', 'mavelo-reel': 'Mavelo · reel',
+  'supr-reel': 'Supr · Superprise', 'climbeo-01': 'Climbeo · présentation',
+  'climbeo-cohesia': 'Cohésia (FR)', 'climbeo-cohesia-en': 'Cohésia (EN)', 'climbeo-cohesia-de': 'Cohésia (DE)',
+  'climbeo-orgapro': 'Orga Pro (FR)', 'climbeo-orgapro-en': 'Orga Pro (EN)', 'climbeo-orgapro-de': 'Orga Pro (DE)',
+  'style-a-video-1': 'Reel vidéo 1', 'vertika-3-erreurs': '3 erreurs en bloc (muet)', 'vertika-3-erreurs-voix': '3 erreurs en bloc (voix)',
+  'vertika-fin': 'Fin commune Vertika (FR)', 'vertika-fin-en': 'Fin commune Vertika (EN)', 'vertika-motion-test': 'Test motion Style C',
+  'vertika-pumped-en': 'Pumped after 10 moves (EN)', '03-en-training-by-feel': 'Training by feel (EN)',
+  '06-exercices-tous-les-grimpeurs': 'Exercices pour tous les grimpeurs', 'affiliation-1': 'Affiliation 1', 'affiliation-2': 'Affiliation 2',
+};
+function titleFrom(dir, fallback) {
+  const known = TITLES[path.basename(dir)]; if (known) return known;
+  for (const f of ['DECISIONS.md']) {
+    try {
+      const head = fs.readFileSync(path.join(dir, f), 'utf8').split('\n')[0];
+      const m = head.match(/«\s*([^»]{3,80}?)\s*»/);
+      if (m) return m[1];
+    } catch {}
+  }
+  return fallback;
+}
+function versionLabel(base, projName) {
+  const v = base.match(/[-_]v(\d+)(?:[-_](\w+))?$/i);
+  if (v) return 'v' + v[1] + (v[2] ? ' ' + v[2] : '');
+  const pt = new Set(projName.toLowerCase().split(/[-_ ]+/));
+  const rest = base.toLowerCase().split(/[-_ ]+/).filter(t => !pt.has(t));
+  return rest.length ? rest.join(' ') : 'original';
+}
+function pickDefault(vs) {
+  const ok = vs.filter(v => !/raw|muet|base|test/i.test(v.label));
+  const pool = ok.length ? ok : vs;
+  const num = v => { const m = v.label.match(/^v(\d+)/); return m ? Number(m[1]) : 0; };
+  const withV = pool.filter(v => num(v) > 0 && !/\s/.test(v.label));
+  if (withV.length) return withV.sort((a, b) => num(b) - num(a))[0].id;
+  return pool.sort((a, b) => b.mtime - a.mtime)[0].id;
+}
+async function lsVideos(dir, recursive = false) {
+  const out = [];
+  let ents = []; try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    const p = path.join(dir, e.name);
+    if (e.isFile() && VIDEO.test(e.name)) out.push(p);
+    else if (recursive && e.isDirectory()) out.push(...await lsVideos(p, true));
+  }
+  return out;
+}
+
+let FILES = new Map();   // fileId -> {path, ...probe}
+let CATALOG = { motions: [], clips: [] };
+let scanning = null;
+
+async function fileEntry(p, label) {
+  const st = await fsp.stat(p);
+  const info = await probe(p, st);
+  const id = sha(p);
+  const e = { id, path: p, label, size: st.size, mtime: st.mtimeMs, ...info, copies: [] };
+  e.needsProxy = info.codec !== 'h264' || Math.max(info.w, info.h) > 1920 || st.size > 250e6;
+  FILES.set(id, e);
+  return e;
+}
+
+async function scan() {
+  const files = new Map(); const prevFiles = FILES; FILES = files;
+  const motions = []; const bySize = new Map();
+  try {
+    // 1) projets motion-design/*/renders
+    const projects = (await fsp.readdir(MD, { withFileTypes: true })).filter(e => e.isDirectory() && !EXCLUDE.has(e.name));
+    const addProject = async (name, dir, vids, origin, lang = '') => {
+      const versions = [];
+      for (const p of vids) {
+        const base = path.basename(p, path.extname(p));
+        const st = await fsp.stat(p);
+        const dup = bySize.get(st.size);
+        if (dup) { dup.copies.push(p); continue; }
+        const e = await fileEntry(p, lang ? (base.match(/[-_]v\d+/i) ? versionLabel(base.replace(/[-_]en$/i, ''), name) : 'original') : versionLabel(base, name));
+        bySize.set(st.size, e); versions.push(e);
+      }
+      if (!versions.length) return;
+      if (versions.some(v => /^v\d+$/.test(v.label)))
+        versions.forEach(v => { if (!/^v\d/.test(v.label) && !/raw|muet|instagram|base|upload/.test(v.label)) v.label = 'v1'; });
+      versions.sort((a, b) => a.label.localeCompare(b.label, 'fr', { numeric: true }));
+      motions.push({
+        id: sha('item:' + dir + name + lang), kind: 'motion', name: name + (lang ? '-' + lang.toLowerCase() : ''), dir,
+        title: titleFrom(dir, pretty(name)) + (lang ? ` (${lang})` : ''), category: motionCat(name, origin),
+        versions, defaultVersion: pickDefault(versions),
+        date: Math.max(...versions.map(v => v.mtime)),
+      });
+    };
+    for (const e of projects) {
+      const dir = path.join(MD, e.name);
+      const vids = await lsVideos(path.join(dir, 'renders'));
+      if (vids.length) await addProject(e.name, dir, vids);
+    }
+    const mr = path.join(MD, 'renders', 'mavelo-reel.mp4');
+    if (fs.existsSync(mr)) await addProject('mavelo-reel', path.join(MD, 'mavelo-reel'), [mr]);
+    // 2) dossiers de reels publiés (Style C puis Style A) : les copies identiques sont fusionnées
+    for (const [root, origin] of [[path.join(SC, 'reels'), 'C'], [path.join(SA, 'reels'), 'A']]) {
+      let ents = []; try { ents = await fsp.readdir(root, { withFileTypes: true }); } catch {}
+      for (const e of ents.filter(e => e.isDirectory())) {
+        const dir = path.join(root, e.name);
+        // les versions anglaises (…-EN.mp4) forment une fiche à part « (EN) »
+        const vids = await lsVideos(dir), isEn = p => /[-_]en(?:[-_]v\d+)?$/i.test(path.basename(p, path.extname(p)));
+        await addProject(e.name, dir, vids.filter(p => !isEn(p)), origin);
+        await addProject(e.name, dir, vids.filter(isEn), origin, 'EN');
+      }
+    }
+    const sav = motions.find(m => m.name === 'style-a-video-1');
+    for (const p of await lsVideos(path.join(SA, 'Vidéo 1'))) {
+      const st = await fsp.stat(p); const dup = bySize.get(st.size);
+      if (dup) dup.copies.push(p);
+      else if (sav) { const e = await fileEntry(p, 'finale'); sav.versions.push(e); sav.defaultVersion = e.id; }
+    }
+
+    // 3) clips de grimpe
+    const clips = []; const seen = new Set();
+    const sources = [
+      [path.join(SA, 'Vidéo escalade'), 'Vidéo escalade'], [path.join(MD, 'Vidéo escalade'), 'Vidéo escalade'],
+      [path.join(SA, 'Vidéo escalade 2'), 'Vidéo escalade 2'], [path.join(MD, 'Vidéo escalade 2'), 'Vidéo escalade 2'],
+      [path.join(SA, 'Escalade'), 'Escalade (WhatsApp)'], [path.join(SA, 'Moi'), 'Escalade (WhatsApp)'],
+      [path.join(MD, 'Vertika 15'), 'Rushs des reels Vertika', 'Vertika 15'], [path.join(MD, 'vertika 16'), 'Rushs des reels Vertika', 'Vertika 16'],
+      [path.join(MD, 'Vertika 17'), 'Rushs des reels Vertika', 'Vertika 17'], [path.join(MD, 'Vertika 18'), 'Rushs des reels Vertika', 'Vertika 18'],
+      [path.join(MD, 'bras tendus', 'clip'), 'Technique · bras tendus'],
+      [path.join(MD, 'transfert de bassin', 'clip'), 'Technique · transfert de bassin'],
+      [path.join(DESK, 'Videos MP4'), 'Exercices matériel', null, true],
+    ];
+    for (const [dir, cat, tag, rec] of sources) {
+      for (const p of await lsVideos(dir, rec)) {
+        const st = await fsp.stat(p);
+        const k = path.basename(p).toLowerCase() + '|' + st.size;
+        if (seen.has(k)) { const c = clips.find(c => c.k === k); c?.versions[0].copies.push(p); continue; }
+        seen.add(k);
+        const e = await fileEntry(p, 'original');
+        clips.push({
+          k, id: sha('clip:' + p), kind: 'clip', dir: path.dirname(p), name: path.basename(p),
+          title: clipTitle(p), category: cat, tag: tag || (rec ? path.basename(path.dirname(p)) : null),
+          versions: [e], defaultVersion: e.id, date: clipDate(p, st),
+        });
+      }
+    }
+    clips.forEach(c => delete c.k);
+    let wa = 0; clips.filter(c => c.category === 'Escalade (WhatsApp)').sort((a, b) => a.date - b.date)
+      .forEach(c => { c.title = /[\\/]Moi[\\/]/.test(c.versions[0].path) ? 'Moi (WhatsApp)' : `Vidéo WhatsApp ${++wa}`; });
+    clips.filter(c => c.tag && c.category.startsWith('Rushs')).forEach(c => { c.title = `Rush ${c.tag} · ${c.title.replace(/^Grimpe du /, '')}`; });
+    const sig = sha([...FILES.values()].map(f => f.id + ':' + f.size + ':' + f.mtime).sort().join('|'));
+    CATALOG = { sig, motions, clips, motionCats: MOTION_CATS, clipCats: [...CLIP_CATS, 'Technique · transfert de bassin'], scannedAt: Date.now() };
+    fs.writeFileSync(PROBE_FILE, JSON.stringify(probeCache));
+    { const all = [...FILES.values()].filter(f => f.needsProxy); proxyState.total = all.length; proxyState.done = all.filter(f => fs.existsSync(proxyPath(f))).length; }
+    const thumbs = [...FILES.values()].map(f => frameJpg(f, (f.dur || 1) * 0.28, path.join(CACHE, 'thumb', f.id + '.jpg'), 420).catch(() => {}));
+    Promise.all(thumbs).then(queueProxies);
+  } catch (e) { FILES = prevFiles; throw e; }
+}
+const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+function clipDate(p, st) {
+  const m = path.basename(p).match(/(20\d\d)[-_]?(\d\d)[-_]?(\d\d)[_-](\d\d)(\d\d)/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
+  return st.mtimeMs;
+}
+function clipTitle(p) {
+  const b = path.basename(p, path.extname(p));
+  const m = b.match(/(20\d\d)[-_]?(\d\d)[-_]?(\d\d)[_-](\d\d)(\d\d)/);
+  if (m && /^(PXL|VID|20)/.test(b)) return `Grimpe du ${+m[3]} ${MOIS[+m[2] - 1]} ${m[1]} · ${m[4]}h${m[5]}`;
+  if (/^WhatsA/i.test(b)) return 'Vidéo WhatsApp';
+  return pretty(b);
+}
+
+// ---------------------------------------------------------------- vignettes, images, proxys
+let jobs = 0; const waiting = [];
+const limit = fn => new Promise((res, rej) => {
+  const go = () => { jobs++; fn().then(res, rej).finally(() => { jobs--; waiting.shift()?.(); }); };
+  jobs < 3 ? go() : waiting.push(go);
+});
+const proxyPath = f => path.join(CACHE, 'proxy', f.id + '.mp4');
+const playable = f => (f.needsProxy && fs.existsSync(proxyPath(f))) ? proxyPath(f) : f.path;
+const inflight = new Map();
+async function frameJpg(f, t, out, width) {
+  if (fs.existsSync(out)) return out;
+  if (inflight.has(out)) return inflight.get(out);
+  const pr = limit(async () => {
+    const src = playable(f);
+    const tmp = out + '.tmp.jpg';
+    await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(Math.max(0, t)), '-i', src, '-frames:v', '1',
+      '-vf', `scale=${width}:-2`, '-q:v', '4', tmp]);
+    if (fs.existsSync(tmp)) fs.renameSync(tmp, out);
+    return out;
+  }).finally(() => inflight.delete(out));
+  inflight.set(out, pr); return pr;
+}
+const proxyState = { total: 0, done: 0, current: null };
+let proxyRunning = false;
+function queueProxies() {
+  const all = [...FILES.values()].filter(f => f.needsProxy);
+  proxyState.total = all.length; proxyState.done = all.filter(f => fs.existsSync(proxyPath(f))).length;
+  if (proxyRunning) return; proxyRunning = true;
+  (async () => {
+    for (;;) {
+      const f = [...FILES.values()].find(f => f.needsProxy && !fs.existsSync(proxyPath(f)) && !f.proxyFailed);
+      if (!f) break;
+      proxyState.current = f.id;
+      const out = proxyPath(f), tmp = out + '.tmp.mp4';
+      const r = await run('ffmpeg', ['-v', 'error', '-y', '-i', f.path,
+        '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp]);
+      if (r.code === 0 && fs.existsSync(tmp)) { fs.renameSync(tmp, out); proxyState.done++; }
+      else { f.proxyFailed = true; try { fs.unlinkSync(tmp); } catch {} console.error('proxy KO', f.path, r.err.slice(0, 300)); }
+    }
+    proxyState.current = null; proxyRunning = false;
+  })();
+}
+
+// ---------------------------------------------------------------- demandes
+const DEM_INDEX = path.join(DEM, 'demandes.json');
+const loadDem = () => { try { return JSON.parse(fs.readFileSync(DEM_INDEX, 'utf8')); } catch { return []; } };
+const saveDem = list => fs.writeFileSync(DEM_INDEX, JSON.stringify(list, null, 2));
+const tc = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60); const r = s - m * 60; return `${String(m).padStart(2, '0')}:${r.toFixed(1).padStart(4, '0').replace('.', ',')}`; };
+function promptText(d) {
+  const L = [];
+  L.push(d.kind === 'motion' ? 'Demande de changement sur un motion (Médiathèque Vertika)' : 'Note sur un clip de grimpe (Médiathèque Vertika)');
+  L.push('');
+  L.push(`${d.kind === 'motion' ? 'Motion' : 'Clip'} : ${d.title}${d.versionLabel && d.kind === 'motion' ? ` (version ${d.versionLabel})` : ''}`);
+  L.push(`Fichier : ${d.file}`);
+  if (d.project) L.push(`Dossier du projet : ${d.project}`);
+  if (d.t1 > d.t0) L.push(`Passage concerné : ${tc(d.t0)} → ${tc(d.t1)} (${(d.t1 - d.t0).toFixed(1).replace('.', ',')} s)`);
+  else L.push(`Moment : ${tc(d.t0)}`);
+  if (d.pins?.length) {
+    L.push('Repères sur l\'image :');
+    d.pins.forEach((p, i) => L.push(`  ${i + 1}. à ${tc(p.t)}, ${Math.round(p.x)} % depuis la gauche, ${Math.round(p.y)} % depuis le haut${p.note ? ' — ' + p.note : ''}`));
+  }
+  if (d.types?.length) L.push(`Type : ${d.types.join(', ')}`);
+  if (d.inserts?.length) {
+    L.push(d.inserts.length > 1 ? 'Vidéos à intégrer :' : 'Vidéo à intégrer :');
+    d.inserts.forEach((x, i) => {
+      L.push(`  ${i + 1}. ${x.title} (${x.category})`);
+      L.push(`     Fichier : ${x.path}`);
+      L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : 'Passage à prendre : tout le clip'}`);
+      if (x.note) L.push(`     Comment l'intégrer : ${x.note}`);
+    });
+  }
+  L.push('');
+  L.push(d.kind === 'motion' ? 'Ce que je veux changer :' : 'Ma note :');
+  L.push(d.text || '(rien écrit)');
+  L.push('');
+  if (d.image) L.push(`Capture annotée : ${d.image}`);
+  L.push(`Demande enregistrée : ${d.mdFile}`);
+  return L.join('\n');
+}
+
+// ---------------------------------------------------------------- HTTP
+let lastPing = Date.now();
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4' };
+const json = (res, obj, code = 200) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+const body = req => new Promise(r => { let b = ''; req.on('data', d => b += d); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
+function sendFile(req, res, file, cache = 'no-cache') {
+  fs.stat(file, (err, st) => {
+    if (err) { res.writeHead(404); return res.end(); }
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const range = req.headers.range;
+    if (range) {
+      const m = range.match(/bytes=(\d*)-(\d*)/);
+      let start = m[1] ? +m[1] : 0, end = m[2] ? +m[2] : st.size - 1;
+      if (!m[1] && m[2]) { start = st.size - +m[2]; end = st.size - 1; }
+      end = Math.min(end, st.size - 1);
+      res.writeHead(206, { 'access-control-allow-origin': '*', 'content-type': type, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${st.size}`, 'accept-ranges': 'bytes', 'cache-control': cache });
+      fs.createReadStream(file, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, { 'access-control-allow-origin': '*', 'content-type': type, 'content-length': st.size, 'accept-ranges': 'bytes', 'cache-control': cache });
+      fs.createReadStream(file).pipe(res);
+    }
+  });
+}
+function publicCatalog() {
+  const strip = it => ({ ...it, versions: it.versions.map(v => ({ id: v.id, label: v.label, path: v.path, copies: v.copies, w: v.w, h: v.h, dur: v.dur, size: v.size, mtime: v.mtime, proxy: v.needsProxy ? fs.existsSync(proxyPath(v)) : true })) });
+  return { ...CATALOG, motions: CATALOG.motions.map(strip), clips: CATALOG.clips.map(strip), proxy: proxyState };
+}
+
+const server = http.createServer(async (req, res) => {
+  lastPing = Date.now();
+  const u = new URL(req.url, 'http://x'); const p = decodeURIComponent(u.pathname);
+  try {
+    if (p === '/api/catalog') { if (scanning) await scanning; return json(res, publicCatalog()); }
+    if (p === '/api/rescan' && req.method === 'POST') { scanning = scan().finally(() => scanning = null); await scanning; return json(res, publicCatalog()); }
+    if (p === '/api/status') {
+      // version de l'interface : change quand les fichiers de public/ sont modifiés → la fenêtre se recharge seule
+      const ui = ['index.html', 'app.js', 'app.css'].map(f => { try { return fs.statSync(path.join(PUB, f)).mtimeMs; } catch { return 0; } }).join('-');
+      return json(res, { proxy: proxyState, sig: CATALOG.sig, ui });
+    }
+    if (p === '/api/ping') return json(res, { ok: true });
+    let m;
+    if ((m = p.match(/^\/media\/(\w+)$/))) { const f = FILES.get(m[1]); if (!f) { res.writeHead(404); return res.end(); } return sendFile(req, res, playable(f), 'no-cache'); }
+    if ((m = p.match(/^\/thumb\/(\w+)\.jpg$/))) {
+      const f = FILES.get(m[1]); if (!f) { res.writeHead(404); return res.end(); }
+      const out = await frameJpg(f, (f.dur || 1) * 0.28, path.join(CACHE, 'thumb', f.id + '.jpg'), 420);
+      return sendFile(req, res, out, 'max-age=86400');
+    }
+    if ((m = p.match(/^\/frame\/(\w+)\/(\d+)\.jpg$/))) {
+      const f = FILES.get(m[1]); if (!f) { res.writeHead(404); return res.end(); }
+      const n = 14, i = +m[2];
+      const out = await frameJpg(f, (f.dur || 1) * (i + 0.5) / n, path.join(CACHE, 'frame', `${f.id}-${i}.jpg`), 160);
+      return sendFile(req, res, out, 'max-age=86400');
+    }
+    if (p === '/api/reveal' && req.method === 'POST') {
+      const b = await body(req); const target = b.path || FILES.get(b.fileId)?.path;
+      if (target && fs.existsSync(target)) spawn('explorer.exe', ['/select,', target], { detached: true, windowsHide: false }).unref();
+      return json(res, { ok: !!target });
+    }
+    if (p === '/api/save' && req.method === 'POST') {
+      const b = await body(req); const f = FILES.get(b.fileId);
+      if (!f) return json(res, { error: 'fichier inconnu' }, 400);
+      const name = (b.name || path.basename(f.path)).replace(/[<>:"/\\|?*]+/g, ' ').trim();
+      const r = await new Promise(ok => {
+        const ps = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(APP, 'save-dialog.ps1')],
+          { env: { ...process.env, MEDIA_NAME: name }, windowsHide: true });
+        let out = ''; ps.stdout.on('data', d => out += d); ps.on('close', () => ok(out.trim())); ps.on('error', () => ok(''));
+      });
+      if (!r) return json(res, { cancelled: true });
+      if (path.resolve(r) !== path.resolve(f.path)) await fsp.copyFile(f.path, r);
+      return json(res, { ok: true, path: r });
+    }
+    if (p === '/api/open' && req.method === 'POST') {
+      const b = await body(req); const f = FILES.get(b.fileId);
+      if (f) spawn('cmd.exe', ['/c', 'start', '', f.path], { detached: true, windowsHide: true }).unref();
+      return json(res, { ok: !!f });
+    }
+    if (p === '/api/requests' && req.method === 'GET') return json(res, loadDem());
+    if (p === '/api/requests' && req.method === 'POST') {
+      const b = await body(req); const f = FILES.get(b.fileId);
+      if (!f) return json(res, { error: 'fichier inconnu' }, 400);
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}h${pad(now.getMinutes())}`;
+      const slug = (b.title || 'demande').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40).replace(/-+$/, '');
+      const id = stamp + '-' + slug + '-' + crypto.randomBytes(2).toString('hex');
+      const dir = path.join(DEM, id); fs.mkdirSync(dir, { recursive: true });
+      let image = null;
+      if (b.png?.startsWith('data:image/png;base64,')) { image = path.join(dir, 'capture.png'); fs.writeFileSync(image, Buffer.from(b.png.split(',')[1], 'base64')); }
+      const d = {
+        id, created: now.toISOString(), status: 'à faire', kind: b.kind, itemId: b.itemId, fileId: b.fileId,
+        title: b.title, versionLabel: b.versionLabel, file: f.path, project: b.project || null,
+        t0: +b.t0 || 0, t1: +b.t1 || 0, pins: b.pins || [], types: b.types || [],
+        inserts: (b.inserts || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, t0: +x.t0 || 0, t1: +x.t1 || 0, note: (x.note || '').trim() })), text: (b.text || '').trim(),
+        image, mdFile: path.join(dir, 'demande.md'),
+      };
+      d.prompt = promptText(d);
+      fs.writeFileSync(d.mdFile, d.prompt + '\n');
+      const list = loadDem(); list.unshift(d); saveDem(list);
+      return json(res, d);
+    }
+    if ((m = p.match(/^\/api\/requests\/([\w-]+)$/))) {
+      const list = loadDem(); const i = list.findIndex(x => x.id === m[1]);
+      if (i < 0) return json(res, { error: 'introuvable' }, 404);
+      if (req.method === 'PATCH') { const b = await body(req); if (b.status) list[i].status = b.status; saveDem(list); return json(res, list[i]); }
+      if (req.method === 'DELETE') { const [d] = list.splice(i, 1); saveDem(list); try { fs.rmSync(path.join(DEM, d.id), { recursive: true, force: true }); } catch {} return json(res, { ok: true }); }
+    }
+    if ((m = p.match(/^\/demandes\/([\w-]+)\/capture\.png$/))) return sendFile(req, res, path.join(DEM, m[1], 'capture.png'));
+    // fichiers statiques
+    const file = path.normalize(path.join(PUB, p === '/' ? 'index.html' : p));
+    if (!file.startsWith(PUB)) { res.writeHead(403); return res.end(); }
+    return sendFile(req, res, file);
+  } catch (e) { console.error(e); if (!res.headersSent) json(res, { error: String(e) }, 500); }
+});
+
+server.on('error', e => { if (e.code === 'EADDRINUSE') { console.log('Déjà lancé.'); process.exit(0); } throw e; });
+server.listen(PORT, '127.0.0.1', async () => {
+  console.log(`Médiathèque prête : http://localhost:${PORT}`);
+  scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null);
+});
+// rescanne les dossiers toutes les 30 s : les nouveaux rendus et nouvelles versions apparaissent seuls
+setInterval(() => { if (!scanning) scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null); }, 30e3);
+// s'arrête tout seul après 20 min sans fenêtre ouverte (la page envoie un ping chaque minute), sauf conversion en cours
+setInterval(() => { if (Date.now() - lastPing > 20 * 60e3 && !proxyRunning) process.exit(0); }, 60e3);
