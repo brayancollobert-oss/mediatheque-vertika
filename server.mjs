@@ -316,23 +316,44 @@ function promptText(d) {
   return L.join('\n');
 }
 
+// audio de voix off déposé dans « Monter une vidéo » : d'abord dans demandes\_audio, puis déplacé dans le dossier de la demande
+const AUD = path.join(DEM, '_audio');
+const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac|mp4|mov|m4v|webm)$/i;
+// id = "<hex>.<ext>" (fichier de _audio) ou "<id de demande>/voix-off.<ext>" (montage repris)
+function audioFile(id) {
+  if (/^[a-f0-9]{16}\.[a-z0-9]{2,5}$/i.test(id || '')) return path.join(AUD, id);
+  const m = (id || '').match(/^([\w-]+)\/(voix-off\.[a-z0-9]{2,5})$/i);
+  return m ? path.join(DEM, m[1], m[2]) : null;
+}
+async function audioDur(file) {
+  const r = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]);
+  return Math.round((parseFloat(r.out) || 0) * 10) / 10;
+}
+const STYLE_MONTAGE = path.join(APP, 'references', 'STYLE-MONTAGE.md');
 function montagePrompt(d) {
   const L = ['Nouveau montage à faire (Médiathèque Vertika : « Monter une vidéo »)', ''];
   L.push(`Nom de la vidéo : ${d.title}`);
   L.push(`Dossier où l'enregistrer : ${d.outDir}`);
   L.push('  (crée ce dossier ; garde ce dossier de reel pour que la vidéo apparaisse toute seule dans la médiathèque)');
   L.push('');
+  if (d.audio) {
+    L.push(`Voix off : l'AUDIO FOURNI par Brayan, c'est la bande son de la vidéo (${d.audio.dur.toFixed(1).replace('.', ',')} s, fichier d'origine « ${d.audio.name} »)`);
+    L.push(`  Fichier : ${d.audio.path}`);
+    L.push('  Ne le remplace pas et ne le double pas par une voix de synthèse : cale les rushes dessus.');
+  } else L.push('Voix off : pas d\'audio fourni, enregistre la voix off avec le texte écrit sous chaque rush.');
+  L.push(`Style de montage : suis ${STYLE_MONTAGE} (d'après les 4 reels de référence)`);
+  L.push('');
   L.push(`Rushes, dans l'ordre (${d.rushes.length}) :`);
   d.rushes.forEach((x, i) => {
     L.push(`  ${i + 1}. ${x.title} (${x.category})`);
     L.push(`     Fichier : ${x.path}`);
     L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : tout le clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s)`}`);
-    L.push(`     Voix off sur ce plan : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : '(pas de voix sur ce plan)'}`);
+    L.push(`     ${d.audio ? 'Passage de l\'audio sur ce plan' : 'Voix off sur ce plan'} : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : (d.audio ? '(pas précisé : répartis l\'audio au mieux)' : '(pas de voix sur ce plan)')}`);
     L.push(`     Consigne pour ce plan : ${x.consigne || '(aucune)'}`);
   });
   L.push('');
-  L.push('Voix off complète (les bouts de chaque plan, dans l\'ordre) :');
-  L.push(d.script);
+  L.push(d.audio ? 'Texte de l\'audio, plan par plan (pour caler les coupes et écrire les sous-titres) :' : 'Voix off complète (les bouts de chaque plan, dans l\'ordre) :');
+  L.push(d.script || '(pas écrit : transcris l\'audio pour les sous-titres)');
   L.push('');
   L.push('Consignes pour toute la vidéo :');
   L.push(d.consignes || '(aucune : suis les règles habituelles du style et fais au mieux)');
@@ -349,7 +370,7 @@ function nextReelDir(title) {
 
 // ---------------------------------------------------------------- HTTP
 let lastPing = Date.now();
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac' };
 const json = (res, obj, code = 200) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const body = req => new Promise(r => { let b = ''; req.on('data', d => b += d); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 function sendFile(req, res, file, cache = 'no-cache') {
@@ -447,19 +468,41 @@ const server = http.createServer(async (req, res) => {
       const list = loadDem(); list.unshift(d); saveDem(list);
       return json(res, d);
     }
+    if (p === '/api/montage-audio' && req.method === 'POST') {
+      const name = (u.searchParams.get('name') || 'audio').slice(0, 120);
+      const ext = (path.extname(name).toLowerCase().match(AUDIO_EXT) || [])[0];
+      if (!ext) return json(res, { error: 'format non reconnu (mp3, m4a, wav, aac, ogg, flac, ou une vidéo mp4/mov)' }, 400);
+      fs.mkdirSync(AUD, { recursive: true });
+      const id = crypto.randomBytes(8).toString('hex') + ext; const file = path.join(AUD, id);
+      let size = 0, tooBig = false;
+      await new Promise((ok, ko) => { const w = fs.createWriteStream(file); req.on('data', d => { size += d.length; if (size > 500e6 && !tooBig) { tooBig = true; req.unpipe(w); w.end(); } }); req.pipe(w); w.on('finish', ok); w.on('error', ko); });
+      if (tooBig) { fs.rmSync(file, { force: true }); return json(res, { error: 'fichier trop lourd (500 Mo max)' }, 400); }
+      const dur = await audioDur(file);
+      if (!dur) { fs.rmSync(file, { force: true }); return json(res, { error: 'pas de son lisible dans ce fichier' }, 400); }
+      return json(res, { id, name, dur });
+    }
+    if ((m = p.match(/^\/audio\/(.+)$/))) { const f = audioFile(m[1]); return f ? sendFile(req, res, f) : (res.writeHead(404), res.end()); }
     if (p === '/api/montage' && req.method === 'POST') {
       const b = await body(req);
       const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, script: (x.script || '').trim(), consigne: (x.consigne || x.note || '').trim() }));
       if (!rushes.length) return json(res, { error: 'aucun rush trouvé dans la médiathèque' }, 400);
       b.script = rushes.map(x => x.script).filter(Boolean).join('\n');
-      if (!b.script) return json(res, { error: 'écris la voix off sous au moins un rush' }, 400);
+      const aSrc = b.audio && audioFile(b.audio.id);
+      if (b.audio && !(aSrc && fs.existsSync(aSrc))) return json(res, { error: 'l\'audio n\'est plus là : redépose-le' }, 400);
+      if (!b.script && !aSrc) return json(res, { error: 'dépose ton audio de voix off (ou écris la voix off sous au moins un rush)' }, 400);
       const now = new Date(); const pad = n => String(n).padStart(2, '0');
-      const title = (b.title || '').trim() || (b.script.trim().split(/[.!?\n]/)[0] || 'Montage').slice(0, 60).trim();
+      const title = (b.title || '').trim() || (b.script.trim().split(/[.!?\n]/)[0] || (b.audio && b.audio.name.replace(/\.[^.]+$/, '')) || 'Montage').slice(0, 60).trim() || 'Montage';
       const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}h${pad(now.getMinutes())}`;
       const slug = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40).replace(/^-+|-+$/g, '');
       const id = stamp + '-montage-' + slug + '-' + crypto.randomBytes(2).toString('hex');
       const dir = path.join(DEM, id); fs.mkdirSync(dir, { recursive: true });
-      const d = { id, created: now.toISOString(), status: 'à faire', kind: 'montage', title, rushes, script: b.script.trim(), consignes: (b.consignes || '').trim(),
+      let audio = null;
+      if (aSrc) {
+        const ext = path.extname(aSrc).toLowerCase(); const dest = path.join(dir, 'voix-off' + ext);
+        if (aSrc.startsWith(AUD)) fs.renameSync(aSrc, dest); else fs.copyFileSync(aSrc, dest);
+        audio = { id: id + '/voix-off' + ext, name: (b.audio.name || 'audio' + ext).slice(0, 120), dur: await audioDur(dest), path: dest };
+      }
+      const d = { id, created: now.toISOString(), status: 'à faire', kind: 'montage', title, rushes, audio, script: b.script.trim(), consignes: (b.consignes || '').trim(),
         outDir: nextReelDir(title), t0: 0, t1: 0, image: null, mdFile: path.join(dir, 'demande.md') };
       d.prompt = montagePrompt(d);
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
