@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const PORT = 4377;
 const APP = path.dirname(fileURLToPath(import.meta.url));
+const BOOT = Date.now();
 const PUB = path.join(APP, 'public');
 const CACHE = path.join(APP, 'cache');
 const DEM = path.join(APP, 'demandes');
@@ -459,7 +460,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/rescan' && req.method === 'POST') { scanning = scan().finally(() => scanning = null); await scanning; return json(res, publicCatalog()); }
     if (p === '/api/status') {
       // version de l'interface : change quand les fichiers de public/ sont modifiés → la fenêtre se recharge seule
-      const ui = ['index.html', 'app.js', 'app.css'].map(f => { try { return fs.statSync(path.join(PUB, f)).mtimeMs; } catch { return 0; } }).join('-');
+      const ui = BOOT + '-' + ['index.html', 'app.js', 'app.css'].map(f => { try { return fs.statSync(path.join(PUB, f)).mtimeMs; } catch { return 0; } }).join('-');
       return json(res, { proxy: proxyState, sig: CATALOG.sig, ui });
     }
     if (p === '/api/ping') return json(res, { ok: true });
@@ -616,7 +617,30 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { console.error(e); if (!res.headersSent) json(res, { error: String(e) }, 500); }
 });
 
-server.on('error', e => { if (e.code === 'EADDRINUSE') { console.log('Déjà lancé.'); process.exit(0); } throw e; });
+// relance : le nouveau serveur attend que l'ancien libère le port
+let portTries = 0;
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE' && process.env.MEDIA_RESTART && portTries++ < 40) return setTimeout(() => server.listen(PORT, '127.0.0.1'), 250);
+  if (e.code === 'EADDRINUSE') { console.log('Déjà lancé.'); process.exit(0); }
+  throw e;
+});
+// quand server.mjs change (et qu'il est valide), le serveur se relance tout seul : plus besoin de le tuer à la main
+const SELF = fileURLToPath(import.meta.url);
+let selfMtime = fs.statSync(SELF).mtimeMs, restarting = false;
+setInterval(() => {
+  if (restarting || proxyRunning) return;
+  let m; try { m = fs.statSync(SELF).mtimeMs; } catch { return; }
+  if (m === selfMtime) return;
+  selfMtime = m;
+  const chk = spawn(process.execPath, ['--check', SELF], { stdio: 'ignore' });
+  chk.on('exit', code => {
+    if (code !== 0) return console.error('server.mjs invalide : pas de relance');
+    restarting = true;
+    const child = spawn(process.execPath, [SELF], { cwd: APP, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, MEDIA_RESTART: '1' } });
+    child.unref();
+    server.close(); setTimeout(() => process.exit(0), 300);
+  });
+}, 3e3);
 server.listen(PORT, '127.0.0.1', async () => {
   console.log(`Médiathèque prête : http://localhost:${PORT}`);
   scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null);
