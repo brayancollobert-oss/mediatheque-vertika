@@ -100,9 +100,10 @@ function reqMontage(r) {
     <div class="mt-thumbs">${rs.slice(0, 9).map(x => `<img src="/thumb/${x.fileId}.jpg" alt="" title="${esc(x.title)}">`).join('')}</div>
     <div><div class="rh"><span class="badge mk">Montage</span><b>${esc(r.title)}</b>${statusTag(r)}</div>
       <div class="tcs">${rs.length} rush${rs.length > 1 ? 'es' : ''} · ≈ ${dur(tot)} d'images</div>
-      ${rs.map((x, i) => `<div class="ins-sub">${i + 1}. <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
-      <div class="mt-lbl">Script de la voix off</div><div class="txt">${esc(r.script || '(pas de voix off)')}</div>
-      ${r.consignes ? `<div class="mt-lbl">Consignes de montage</div><div class="txt">${esc(r.consignes)}</div>` : ''}
+      ${rs.map((x, i) => `<div class="mt-rr"><b>${i + 1}. ${esc(x.title)}</b> <span>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}</span>
+        ${x.script ? `<div><i>Voix off</i>${esc(x.script)}</div>` : ''}${x.consigne || x.note ? `<div><i>Consigne</i>${esc(x.consigne || x.note)}</div>` : ''}</div>`).join('')}
+      ${r.script ? `<div class="mt-lbl">Script de la voix off</div><div class="txt">${esc(r.script)}</div>` : ''}
+      ${r.consignes ? `<div class="mt-lbl">Consignes pour toute la vidéo</div><div class="txt">${esc(r.consignes)}</div>` : ''}
       ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
       <div class="sub">${new Date(r.created).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
       <div class="acts">
@@ -178,7 +179,7 @@ $('#grid').addEventListener('click', async e => {
   if (a.dataset.act === 'toggle') { await api('/api/requests/' + r.id, { method: 'PATCH', body: { status: r.status === 'faite' ? 'à faire' : 'faite' } }); S.reqs = await api('/api/requests'); counts(); render(); }
   if (a.dataset.act === 'del') { if (!confirm('Supprimer cette demande ?')) return; await api('/api/requests/' + r.id, { method: 'DELETE' }); S.reqs = await api('/api/requests'); counts(); render(); }
   if (a.dataset.act === 'goto') gotoReq(r);
-  if (a.dataset.act === 'reuse') { M.title = r.title || ''; M.rushes = (r.rushes || []).filter(x => findFile(x.fileId)); M.script = r.script || ''; M.consignes = r.consignes || ''; saveM(); goView('montage'); if (M.rushes.length < (r.rushes || []).length) toast('Certains rushes ne sont plus dans la médiathèque'); }
+  if (a.dataset.act === 'reuse') { M.title = r.title || ''; M.rushes = (r.rushes || []).filter(x => findFile(x.fileId)).map(x => ({ ...x, consigne: x.consigne || x.note || '' })); M.consignes = r.consignes || ''; saveM(); $('#grid').innerHTML = ''; goView('montage'); if (M.rushes.length < (r.rushes || []).length) toast('Certains rushes ne sont plus dans la médiathèque'); }
   if (a.dataset.act === 'out') api('/api/reveal', { method: 'POST', body: { path: r.sortie } });
 });
 const findItem = id => [...S.cat_.motions, ...S.cat_.clips].find(i => i.id === id);
@@ -412,7 +413,7 @@ function openPicker(target, slot = null) {
   const mt = target === 'montage';
   $('#pk-head-title').textContent = mt ? (slot != null && M.rushes[slot] ? `Remplacer le rush ${slot + 1}` : 'Choisir un rush pour le montage') : 'Choisir la vidéo à intégrer';
   $('#pk-add span').textContent = mt ? (slot != null && M.rushes[slot] ? 'Remplacer par ce passage' : 'Ajouter ce passage au montage') : 'Ajouter ce passage à la demande';
-  $('#pk-note').placeholder = mt ? 'Note sur ce rush (optionnel, ex. en ralenti, sur la phrase « pousse avec les jambes »)' : 'Où / comment l\'intégrer ? (optionnel, ex. en ralenti à la place du plan du mur)';
+  $('#pk-note').hidden = mt;
   $('#picker').hidden = false; renderPicker(); setTimeout(() => $('#pk-q').focus(), 30);
 }
 function renderInserts() {
@@ -498,11 +499,13 @@ $('#pk-add').onclick = () => {
   const whole = K.t0 == null || K.t1 == null;
   if (K.target === 'montage') {
     const x = { itemId: K.item.id, fileId: K.ver.id, title: K.item.title + (K.item.versions.length > 1 ? ` (${K.ver.label})` : ''), category: K.item.category, path: K.ver.path,
-      dur: K.ver.dur, t0: whole ? 0 : K.t0, t1: whole ? 0 : K.t1, note: $('#pk-note').value.trim() };
+      dur: K.ver.dur, t0: whole ? 0 : K.t0, t1: whole ? 0 : K.t1, script: '', consigne: '' };
     const replace = K.slot != null && M.rushes[K.slot];
-    if (replace) M.rushes[K.slot] = x; else if (K.slot != null && K.slot < M.rushes.length) M.rushes.splice(K.slot, 0, x); else M.rushes.push(x);
+    if (replace) { x.script = replace.script || ''; x.consigne = replace.consigne || ''; M.rushes[K.slot] = x; } else if (K.slot != null && K.slot < M.rushes.length) M.rushes.splice(K.slot, 0, x); else M.rushes.push(x);
     saveM(); closePicker(); renderSlots();
-    return toast(replace ? `✓ Rush ${K.slot + 1} remplacé` : `✓ Rush ajouté au montage (${M.rushes.length})`);
+    toast(replace ? `✓ Rush ${K.slot + 1} remplacé (script et consigne gardés)` : `✓ Rush ${M.rushes.length} ajouté — écris sa voix off et sa consigne dessous`);
+    const i = replace ? K.slot : M.rushes.indexOf(x);
+    return setTimeout(() => document.querySelector(`textarea[data-f="script"][data-i="${i}"]`)?.focus(), 50);
   }
   P.inserts.push({ itemId: K.item.id, fileId: K.ver.id, title: K.item.title, category: K.item.category, path: K.ver.path,
     t0: whole ? 0 : K.t0, t1: whole ? 0 : K.t1, note: $('#pk-note').value.trim() });
@@ -512,59 +515,69 @@ $('#pk-add').onclick = () => {
 };
 
 // ------------------------------------------------------------------ monter une vidéo
-const M = (() => { try { return { title: '', rushes: [], script: '', consignes: '', ...JSON.parse(localStorage.getItem('montage') || '{}') }; } catch { return { title: '', rushes: [], script: '', consignes: '' }; } })();
+// chaque rush a son carré, et juste dessous son bout de script de voix off et sa consigne de montage
+const M = (() => { try { return { title: '', rushes: [], consignes: '', ...JSON.parse(localStorage.getItem('montage') || '{}') }; } catch { return { title: '', rushes: [], consignes: '' }; } })();
 const saveM = () => localStorage.setItem('montage', JSON.stringify(M));
-const words = t => (t.trim().match(/\S+/g) || []).length;
+const words = t => ((t || '').trim().match(/\S+/g) || []).length;
+const rushLen = x => x.t1 > x.t0 ? x.t1 - x.t0 : (x.dur || 0);
+const secs = s => `${s.toFixed(1).replace('.', ',')} s`;
 function renderMontage() {
   const grid = $('#grid');
-  if (grid.querySelector('#mt')) return renderSlots(); // déjà affiché : on ne touche pas à ce qui est en train d'être écrit
+  if (grid.querySelector('#mt')) return; // déjà affiché : on ne touche pas à ce qui est en train d'être écrit
   grid.innerHTML = `<div class="mt" id="mt">
-    <div class="mt-sec"><h2><i>1</i>Les rushes</h2>
-      <p class="hint">Clique sur un carré pour choisir un rush de la bibliothèque (et le passage à garder). Glisse les carrés pour changer l'ordre.</p>
-      <div class="slots" id="slots"></div><div class="mt-total" id="mt-total"></div></div>
-    <div class="mt-sec"><h2><i>2</i>Le script de la voix off</h2>
-      <p class="hint">Le texte exact que la voix va dire sur ces images.</p>
-      <textarea id="mt-script" rows="7" placeholder="Ex. : Tu forces trop avec tes bras ? Regarde ses pieds. Il pousse avec les jambes, il garde les bras tendus…"></textarea>
-      <div class="wc" id="mt-wc"></div></div>
-    <div class="mt-sec"><h2><i>3</i>Consignes de montage <small class="muted">(optionnel)</small></h2>
-      <p class="hint">Rythme, ralentis, textes à l'écran, musique, format, fin… tout ce que tu veux pour ce montage.</p>
-      <textarea id="mt-cons" rows="5" placeholder="Ex. : coupes rapides au début, ralenti sur le rush 3, gros texte jaune sur les mots clés, finir sur la fin commune Vertika."></textarea></div>
-    <div class="mt-sec"><h2><i>4</i>Nom de la vidéo <small class="muted">(optionnel)</small></h2>
+    <div class="mt-sec"><h2>Les rushes, dans l'ordre</h2>
+      <p class="hint">Clique sur un carré pour choisir un rush de la bibliothèque (et le passage à garder). Sous chaque rush, écris le bout de voix off qui va dessus et ta consigne de montage pour ce plan. Glisse les carrés pour changer l'ordre.</p>
+      <div class="cols" id="slots"></div><div class="mt-total" id="mt-total"></div></div>
+    <div class="mt-sec"><h2>Consignes pour toute la vidéo <small class="muted">(optionnel)</small></h2>
+      <p class="hint">Ce qui vaut pour l'ensemble : musique, format, textes à l'écran, fin…</p>
+      <textarea id="mt-cons" rows="3" placeholder="Ex. : gros texte jaune sur les mots clés, finir sur la fin commune Vertika."></textarea></div>
+    <div class="mt-sec"><h2>Nom de la vidéo <small class="muted">(optionnel)</small></h2>
       <input class="mt-name" id="mt-title" placeholder="Ex. : Pousse avec les jambes" autocomplete="off"></div>
     <div class="mt-send"><button class="primary" id="mt-send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg>Envoyer le montage à Claude</button>
       <button class="ghost" id="mt-reset">Tout vider</button>
       <span class="muted">Le montage part comme une demande : tu le suis dans l'onglet Demandes, et la vidéo finie apparaît toute seule dans les Motions.</span></div>
   </div>`;
-  $('#mt-script').value = M.script; $('#mt-cons').value = M.consignes; $('#mt-title').value = M.title;
-  const wc = () => { const n = words(M.script); $('#mt-wc').textContent = n ? `${n} mots · ≈ ${Math.round(n / 2.6)} s de voix` : ''; };
-  $('#mt-script').oninput = e => { M.script = e.target.value; saveM(); wc(); };
+  $('#mt-cons').value = M.consignes; $('#mt-title').value = M.title;
   $('#mt-cons').oninput = e => { M.consignes = e.target.value; saveM(); };
   $('#mt-title').oninput = e => { M.title = e.target.value; saveM(); };
   $('#mt-send').onclick = sendMontage;
-  $('#mt-reset').onclick = () => { if (!confirm('Vider les rushes, le script et les consignes ?')) return; Object.assign(M, { title: '', rushes: [], script: '', consignes: '' }); saveM(); $('#grid').innerHTML = ''; renderMontage(); };
-  wc(); renderSlots();
+  $('#mt-reset').onclick = () => { if (!confirm('Vider tous les rushes, scripts et consignes ?')) return; Object.assign(M, { title: '', rushes: [], consignes: '' }); saveM(); $('#grid').innerHTML = ''; renderMontage(); };
+  renderSlots();
 }
+const voiceHint = x => { const n = words(x.script); return n ? `${n} mots · voix ≈ ${secs(n / 2.6)} · image ${secs(rushLen(x))}` : `image ${secs(rushLen(x))}`; };
 function renderSlots() {
   const box = $('#slots'); if (!box) return;
-  const n = Math.max(6, M.rushes.length + 1);
+  const n = Math.max(4, M.rushes.length + 1);
   box.innerHTML = Array.from({ length: n }, (_, i) => {
     const x = M.rushes[i];
-    if (!x) return `<button class="slot empty" data-i="${i}" title="Ajouter un rush"><span>${i + 1}</span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>`;
-    return `<div class="slot full" draggable="true" data-i="${i}" title="Cliquer pour remplacer · glisser pour déplacer">
+    if (!x) return `<div class="col"><button class="slot empty" data-i="${i}" title="Ajouter un rush"><span>${i + 1}</span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>`;
+    return `<div class="col"><div class="slot full" draggable="true" data-i="${i}" title="Cliquer pour remplacer · glisser pour déplacer">
       <img src="/thumb/${x.fileId}.jpg" alt=""><span class="n">${i + 1}</span><button class="x" data-del="${i}" title="Retirer">✕</button>
-      <div class="cap">${esc(x.title)}<small>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : `tout le clip (${dur(x.dur)})`}</small>${x.note ? `<em>${esc(x.note)}</em>` : ''}</div></div>`;
+      <div class="cap">${esc(x.title)}<small>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : `tout le clip (${dur(x.dur)})`}</small></div></div>
+      <label>Voix off</label><textarea data-f="script" data-i="${i}" rows="4" placeholder="Ce que la voix dit sur ce plan…">${esc(x.script || '')}</textarea>
+      <div class="vh" data-vh="${i}">${voiceHint(x)}</div>
+      <label>Consigne</label><textarea data-f="consigne" data-i="${i}" rows="3" placeholder="Ex. : ralenti, zoom sur les pieds, texte « bras tendus »…">${esc(x.consigne || '')}</textarea></div>`;
   }).join('');
-  const tot = M.rushes.reduce((a, x) => a + (x.t1 > x.t0 ? x.t1 - x.t0 : (x.dur || 0)), 0);
-  $('#mt-total').textContent = M.rushes.length ? `${M.rushes.length} rush${M.rushes.length > 1 ? 'es' : ''} · ≈ ${dur(tot)} d'images au total` : '';
+  mtTotal();
+}
+function mtTotal() {
+  const tot = M.rushes.reduce((a, x) => a + rushLen(x), 0);
+  const vw = M.rushes.reduce((a, x) => a + words(x.script), 0);
+  $('#mt-total').textContent = M.rushes.length ? `${M.rushes.length} rush${M.rushes.length > 1 ? 'es' : ''} · ≈ ${dur(tot)} d'images · ${vw ? `≈ ${dur(vw / 2.6)} de voix off` : 'pas encore de voix off'}` : '';
 }
 let mtDrag = null;
+$('#grid').addEventListener('input', e => {
+  const t = e.target; if (S.view !== 'montage' || !t.dataset.f) return;
+  const x = M.rushes[+t.dataset.i]; if (!x) return;
+  x[t.dataset.f] = t.value; saveM();
+  if (t.dataset.f === 'script') { const h = document.querySelector(`[data-vh="${t.dataset.i}"]`); if (h) h.textContent = voiceHint(x); mtTotal(); }
+});
 $('#grid').addEventListener('click', e => {
   if (S.view !== 'montage') return;
   const del = e.target.closest('[data-del]');
-  if (del) { M.rushes.splice(+del.dataset.del, 1); saveM(); return renderSlots(); }
+  if (del) { if ((M.rushes[+del.dataset.del].script || M.rushes[+del.dataset.del].consigne) && !confirm('Retirer ce rush avec son script et sa consigne ?')) return; M.rushes.splice(+del.dataset.del, 1); saveM(); return renderSlots(); }
   const sl = e.target.closest('.slot'); if (!sl) return;
-  const i = +sl.dataset.i;
-  openPicker('montage', sl.classList.contains('full') ? i : M.rushes.length);
+  openPicker('montage', sl.classList.contains('full') ? +sl.dataset.i : M.rushes.length);
 });
 $('#grid').addEventListener('dragstart', e => { const sl = e.target.closest('.slot.full'); if (!sl) return; mtDrag = +sl.dataset.i; sl.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
 $('#grid').addEventListener('dragover', e => { const sl = e.target.closest('.slot.full'); if (mtDrag == null || !sl) return; e.preventDefault(); document.querySelectorAll('.slot.over').forEach(x => x.classList.remove('over')); sl.classList.add('over'); });
@@ -575,13 +588,13 @@ $('#grid').addEventListener('drop', e => {
 $('#grid').addEventListener('dragend', () => { mtDrag = null; document.querySelectorAll('.slot.dragging,.slot.over').forEach(x => x.classList.remove('dragging', 'over')); });
 async function sendMontage() {
   if (!M.rushes.length) return toast('Ajoute au moins un rush 🙂');
-  if (!M.script.trim()) { $('#mt-script').focus(); return toast('Écris le script de la voix off 🙂'); }
+  if (!M.rushes.some(x => (x.script || '').trim())) { document.querySelector('textarea[data-f="script"]')?.focus(); return toast('Écris la voix off sous au moins un rush 🙂'); }
   const btn = $('#mt-send'); btn.disabled = true;
   try {
-    const d = await api('/api/montage', { method: 'POST', body: { title: M.title.trim(), rushes: M.rushes, script: M.script.trim(), consignes: M.consignes.trim() } });
+    const d = await api('/api/montage', { method: 'POST', body: { title: M.title.trim(), rushes: M.rushes, consignes: M.consignes.trim() } });
     if (d.error) throw new Error(d.error);
     try { await navigator.clipboard.writeText(d.prompt); } catch {}
-    Object.assign(M, { title: '', rushes: [], script: '', consignes: '' }); saveM();
+    Object.assign(M, { title: '', rushes: [], consignes: '' }); saveM();
     S.reqs = await api('/api/requests'); counts();
     $('#grid').innerHTML = ''; goView('requests');
     toast('✓ Montage envoyé à Claude — tu le suis ici, la vidéo apparaîtra toute seule dans les Motions', 7000);

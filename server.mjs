@@ -327,13 +327,14 @@ function montagePrompt(d) {
     L.push(`  ${i + 1}. ${x.title} (${x.category})`);
     L.push(`     Fichier : ${x.path}`);
     L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : tout le clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s)`}`);
-    if (x.note) L.push(`     Note : ${x.note}`);
+    L.push(`     Voix off sur ce plan : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : '(pas de voix sur ce plan)'}`);
+    L.push(`     Consigne pour ce plan : ${x.consigne || '(aucune)'}`);
   });
   L.push('');
-  L.push('Script de la voix off :');
+  L.push('Voix off complète (les bouts de chaque plan, dans l\'ordre) :');
   L.push(d.script);
   L.push('');
-  L.push('Consignes de montage :');
+  L.push('Consignes pour toute la vidéo :');
   L.push(d.consignes || '(aucune : suis les règles habituelles du style et fais au mieux)');
   L.push('');
   L.push(`Demande enregistrée : ${d.mdFile}`);
@@ -448,9 +449,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/montage' && req.method === 'POST') {
       const b = await body(req);
-      const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, note: (x.note || '').trim() }));
+      const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, script: (x.script || '').trim(), consigne: (x.consigne || x.note || '').trim() }));
       if (!rushes.length) return json(res, { error: 'aucun rush trouvé dans la médiathèque' }, 400);
-      if (!(b.script || '').trim()) return json(res, { error: 'le script de la voix off est vide' }, 400);
+      b.script = rushes.map(x => x.script).filter(Boolean).join('\n');
+      if (!b.script) return json(res, { error: 'écris la voix off sous au moins un rush' }, 400);
       const now = new Date(); const pad = n => String(n).padStart(2, '0');
       const title = (b.title || '').trim() || (b.script.trim().split(/[.!?\n]/)[0] || 'Montage').slice(0, 60).trim();
       const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}h${pad(now.getMinutes())}`;
