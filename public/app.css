@@ -298,3 +298,19 @@ textarea:focus { border-color: var(--teal); }
 .afile .ainfo small { color: var(--teal); font-weight: 600; font-size: 12px; }
 .afile audio { flex: 1; min-width: 260px; height: 36px; }
 .req audio.mt-aud { width: 100%; max-width: 460px; height: 34px; margin: 2px 0 4px; }
+.ask-mode { margin: 0 0 14px; }
+.ask.rushmode > .field:not(.keep) { display: none; }
+.rush-edit { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.rush-edit .hint { margin: 0; }
+.rr { border: 1px solid var(--line2); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 6px; transition: .15s; }
+.rr.cur { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal) inset; }
+.rr-h { display: flex; gap: 10px; align-items: flex-start; }
+.rr-h img { width: 46px; height: 46px; object-fit: cover; border-radius: 8px; flex: none; }
+.rr-h > div { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; }
+.rr-h b { font-size: 13px; }
+.rr-h span { font-size: 12px; color: var(--tx2); width: 100%; }
+.rr .tsg { font-size: 11px; padding: 2px 7px; }
+.rr-s { font-size: 12px; color: var(--tx3); font-style: italic; }
+.rr textarea { min-height: 0; font-size: 13px; }
+.rr .rr-rep { align-self: flex-start; font-size: 12px; }
+.ask:not(.rushmode) .rush-edit { display: none; }

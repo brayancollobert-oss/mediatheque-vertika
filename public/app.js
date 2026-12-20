@@ -81,7 +81,9 @@ function renderReqs() {
       <div><div class="rh"><b>${esc(r.title)}</b>${r.versionLabel && r.kind === 'motion' ? `<span class="badge t">${esc(r.versionLabel)}</span>` : ''}
         <span class="status ${r.status === 'faite' ? 'done' : r.status === 'en cours' ? 'wip' : ''}">${r.status === 'en cours' ? '⏳ Claude s\'en occupe' : r.status === 'à faire' ? 'en attente de Claude' : '✓ faite'}</span></div>
         <div class="tcs">${r.t1 > r.t0 ? `${tc(r.t0)} → ${tc(r.t1)}` : tc(r.t0)}${r.pins?.length ? ` · ${r.pins.length} repère(s)` : ''}${r.types?.length ? ' · ' + esc(r.types.join(', ')) : ''}</div>
-        <div class="txt">${esc(r.text || '(sans texte)')}</div>
+        ${(r.rushChanges || []).map(x => `<div class="mt-rr"><b>Rush ${x.n}. ${esc(x.title)}</b> <span>${x.segs.map(g => `${tc(g[0])} → ${tc(g[1])}`).join(', ')}</span>
+          ${x.change ? `<div><i>Changement</i>${esc(x.change)}</div>` : ''}${x.replace ? `<div><i>Remplacer par</i>${esc(x.replace.title)}</div>` : ''}</div>`).join('')}
+        ${r.text || !r.rushChanges?.length ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
         ${(r.inserts || []).map(x => `<div class="ins-sub">➕ À intégrer : <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
         ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
         <div class="sub">${new Date(r.created).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
@@ -209,8 +211,46 @@ function openItem(it, verId, after) {
   $('#text-label').textContent = isM ? 'Ce que tu veux changer' : 'Ta note';
   $('#text').placeholder = isM ? 'Ex. : le mot « jambes » arrive trop tôt, cale-le sur la voix. Monte un peu le texte.' : 'Ex. : garde ce passage pour le prochain reel sur les pieds, en ralenti.';
   $('#types').innerHTML = (isM ? TYPES_MOTION : TYPES_CLIP).map(t => `<button type="button">${esc(t)}</button>`).join('');
-  resetAsk(); loadVersion(after);
+  resetAsk(); setAskMode(it.montage ? 'rush' : 'all'); $('#ask-mode').hidden = !it.montage; loadVersion(after);
 }
+// ------------------------------------------------------------------ retouche rush par rush (vidéos sorties de « Monter une vidéo »)
+const RE = { mode: 'all', ch: {}, repl: {} };
+const rushSegs = n => ((S.item?.montage?.plans || {})[S.ver?.id] || []).filter(x => x.rush === n).map(x => [x.start, x.end]);
+function setAskMode(m) {
+  RE.mode = m; RE.ch = {}; RE.repl = {};
+  document.querySelectorAll('#ask-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $('#ask').classList.toggle('rushmode', m === 'rush');
+  $('#rush-edit').hidden = m !== 'rush';
+  $('#text-label').textContent = m === 'rush' ? 'Sur toute la vidéo (optionnel)' : (S.item?.kind === 'motion' ? 'Ce que tu veux changer' : 'Ta note');
+  if (m === 'rush') renderRushEdit();
+}
+$('#ask-mode').addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b) setAskMode(b.dataset.m); });
+function renderRushEdit() {
+  const mt = S.item?.montage; if (!mt) return;
+  const known = Object.keys(mt.plans || {}).includes(S.ver?.id);
+  $('#rush-edit').innerHTML = `<p class="hint">Écris sous chaque rush ce que tu veux changer sur ce plan. Clique sur ⏱ pour aller voir le plan dans la vidéo.${known ? '' : ' (Les temps exacts des plans ne sont pas encore connus pour cette version : Claude les retrouvera.)'}</p>` +
+    mt.rushes.map(x => { const segs = rushSegs(x.n), rp = RE.repl[x.n];
+      return `<div class="rr" data-n="${x.n}"><div class="rr-h"><img src="/thumb/${x.fileId}.jpg" alt=""><div><b>Rush ${x.n}</b><span>${esc(x.title)}</span>
+        ${segs.map((g, k) => `<button type="button" class="mini tsg" data-seek="${x.n}:${k}">⏱ ${tc(g[0])} → ${tc(g[1])}</button>`).join('')}</div></div>
+        ${x.script ? `<div class="rr-s">« ${esc(x.script)} »</div>` : ''}
+        <textarea data-rr="${x.n}" rows="2" placeholder="Ex. : coupe plus tôt, zoom sur les mains, texte trop bas…">${esc(RE.ch[x.n] || '')}</textarea>
+        ${rp ? `<div class="ins-item"><img src="/thumb/${rp.fileId}.jpg" alt=""><div><b>Remplacé par : ${esc(rp.title)}</b><span>${rp.t1 > rp.t0 ? `${tc(rp.t0)} → ${tc(rp.t1)}` : 'tout le clip'}</span></div><button type="button" data-unrepl="${x.n}" title="Ne plus remplacer">✕</button></div>`
+          : `<button type="button" class="mini rr-rep" data-repl="${x.n}">Remplacer ce rush…</button>`}</div>`; }).join('');
+}
+$('#rush-edit').addEventListener('input', e => { const t = e.target.closest('textarea[data-rr]'); if (t) RE.ch[t.dataset.rr] = t.value; });
+$('#rush-edit').addEventListener('click', e => {
+  const sk = e.target.closest('[data-seek]');
+  if (sk) { const [n, k] = sk.dataset.seek.split(':').map(Number); const g = rushSegs(n)[k]; if (g) { V.pause(); setSel(g[0], g[1]); V.currentTime = g[0]; } return; }
+  const rp = e.target.closest('[data-repl]'); if (rp) { V.pause(); setPinning(false); return openPicker('retouche', +rp.dataset.repl); }
+  const un = e.target.closest('[data-unrepl]'); if (un) { delete RE.repl[un.dataset.unrepl]; renderRushEdit(); }
+});
+// surligne le rush en train de passer dans la vidéo
+V.addEventListener('timeupdate', () => {
+  if (RE.mode !== 'rush' || !S.item?.montage) return;
+  const t = V.currentTime, pl = (S.item.montage.plans || {})[S.ver?.id] || [];
+  const cur = pl.find(x => t >= x.start && t < x.end)?.rush;
+  document.querySelectorAll('#rush-edit .rr').forEach(el => el.classList.toggle('cur', +el.dataset.n === cur));
+});
 function loadVersion(after) {
   const v = S.ver;
   $('#p-path').textContent = v.path;
@@ -226,7 +266,7 @@ function loadVersion(after) {
     if (!$('#strip').children.length) $('#strip').innerHTML = Array.from({ length: 14 }, (_, i) => `<img src="/frame/${v.id}/${i}.jpg" alt="">`).join('');
   };
   $('#t-dur').textContent = tc(v.dur);
-  drawMarks(); miniReqs();
+  drawMarks(); miniReqs(); if (RE.mode === 'rush') renderRushEdit();
 }
 function closePlayer() { V.pause(); V.removeAttribute('src'); V.load(); $('#player').hidden = true; setPinning(false); S.item = null; render(); }
 $('#p-close').onclick = closePlayer;
@@ -339,7 +379,9 @@ async function snapshot() {
 $('#ask').addEventListener('submit', async e => {
   e.preventDefault();
   const text = $('#text').value.trim();
-  if (!text && !P.pins.some(p => p.note) && !P.inserts.length) { $('#text').focus(); return toast('Écris ce que tu veux changer 🙂'); }
+  const mt = RE.mode === 'rush' && S.item.montage;
+  const rushChanges = mt ? mt.rushes.filter(x => (RE.ch[x.n] || '').trim() || RE.repl[x.n]).map(x => ({ n: x.n, title: x.title, path: x.path, fileId: x.fileId, script: x.script, segs: rushSegs(x.n), change: (RE.ch[x.n] || '').trim(), replace: RE.repl[x.n] || null })) : [];
+  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
   const btn = $('#b-send'); btn.disabled = true;
   try {
     const png = await snapshot();
@@ -347,10 +389,10 @@ $('#ask').addEventListener('submit', async e => {
     const d = await api('/api/requests', { method: 'POST', body: {
       kind: it.kind, itemId: it.id, fileId: S.ver.id, title: it.title, versionLabel: S.ver.label,
       project: it.kind === 'motion' ? it.dir : null,
-      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png } });
+      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null } });
     if (d.error) throw new Error(d.error);
     let copied = true; try { await navigator.clipboard.writeText(d.prompt); } catch { copied = false; }
-    S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs(); resetAsk();
+    S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs(); resetAsk(); if (RE.mode === 'rush') setAskMode('rush');
     toast('✓ Demande envoyée à Claude — elle sera traitée automatiquement (sous ~30 min, suis-la dans l\'onglet Demandes)', 6000);
   } catch (err) { toast('Oups : ' + esc(err.message)); }
   btn.disabled = false;
@@ -412,9 +454,10 @@ const K = { kind: 'clips', q: '', item: null, ver: null, t0: null, t1: null, tar
 function openPicker(target, slot = null) {
   K.target = target; K.slot = slot;
   const mt = target === 'montage';
-  $('#pk-head-title').textContent = mt ? (slot != null && M.rushes[slot] ? `Remplacer le rush ${slot + 1}` : 'Choisir un rush pour le montage') : 'Choisir la vidéo à intégrer';
-  $('#pk-add span').textContent = mt ? (slot != null && M.rushes[slot] ? 'Remplacer par ce passage' : 'Ajouter ce passage au montage') : 'Ajouter ce passage à la demande';
-  $('#pk-note').hidden = mt;
+  const rt = target === 'retouche';
+  $('#pk-head-title').textContent = rt ? `Remplacer le rush ${slot}` : mt ? (slot != null && M.rushes[slot] ? `Remplacer le rush ${slot + 1}` : 'Choisir un rush pour le montage') : 'Choisir la vidéo à intégrer';
+  $('#pk-add span').textContent = rt ? 'Remplacer par ce passage' : mt ? (slot != null && M.rushes[slot] ? 'Remplacer par ce passage' : 'Ajouter ce passage au montage') : 'Ajouter ce passage à la demande';
+  $('#pk-note').hidden = mt || rt;
   $('#picker').hidden = false; renderPicker(); setTimeout(() => $('#pk-q').focus(), 30);
 }
 function renderInserts() {
@@ -498,6 +541,10 @@ $('#pk-clear').onclick = () => pkSel(null, null);
 $('#pk-add').onclick = () => {
   if (!K.item) return;
   const whole = K.t0 == null || K.t1 == null;
+  if (K.target === 'retouche') {
+    RE.repl[K.slot] = { fileId: K.ver.id, title: K.item.title + (K.item.versions.length > 1 ? ` (${K.ver.label})` : ''), t0: whole ? 0 : K.t0, t1: whole ? 0 : K.t1 };
+    closePicker(); renderRushEdit(); return toast(`✓ Rush ${K.slot} sera remplacé — tu peux préciser comment dessous`);
+  }
   if (K.target === 'montage') {
     const x = { itemId: K.item.id, fileId: K.ver.id, title: K.item.title + (K.item.versions.length > 1 ? ` (${K.ver.label})` : ''), category: K.item.category, path: K.ver.path,
       dur: K.ver.dur, t0: whole ? 0 : K.t0, t1: whole ? 0 : K.t1, script: '', consigne: '' };

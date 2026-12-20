@@ -307,9 +307,21 @@ function promptText(d) {
       if (x.note) L.push(`     Comment l'intégrer : ${x.note}`);
     });
   }
+  if (d.rushChanges?.length) {
+    L.push('');
+    L.push(`Changements RUSH PAR RUSH (vidéo issue du montage ${d.montageReq} ; découpage dans montage.json du dossier) :`);
+    d.rushChanges.forEach(x => {
+      L.push(`  Rush ${x.n} : ${x.title}`);
+      L.push(`     Fichier source : ${x.path}`);
+      L.push(`     Dans cette vidéo : ${x.segs.length ? x.segs.map(s => `${tc(s[0])} → ${tc(s[1])}`).join(', ') : '(temps pas connus : repère le plan d\'après le fichier source)'}`);
+      if (x.script) L.push(`     Ce que dit l'audio sur ce plan : « ${x.script.replace(/\s*\n\s*/g, ' ')} »`);
+      if (x.change) L.push(`     Changement voulu : ${x.change}`);
+      if (x.replace) L.push(`     Remplacer ce rush par : ${x.replace.title} — ${x.replace.path} — ${x.replace.t1 > x.replace.t0 ? `passage ${tc(x.replace.t0)} → ${tc(x.replace.t1)}` : 'tout le clip'}`);
+    });
+  }
   L.push('');
-  L.push(d.kind === 'motion' ? 'Ce que je veux changer :' : 'Ma note :');
-  L.push(d.text || '(rien écrit)');
+  L.push(d.kind === 'motion' ? (d.rushChanges?.length ? 'Sur toute la vidéo :' : 'Ce que je veux changer :') : 'Ma note :');
+  L.push(d.text || (d.rushChanges?.length ? '(rien de plus)' : '(rien écrit)'));
   L.push('');
   if (d.image) L.push(`Capture annotée : ${d.image}`);
   L.push(`Demande enregistrée : ${d.mdFile}`);
@@ -391,8 +403,22 @@ function sendFile(req, res, file, cache = 'no-cache') {
     }
   });
 }
+// vidéo sortie d'un « Monter une vidéo » : on retrouve sa demande de montage (dossier de sortie = dossier de la vidéo)
+// et, si le montage l'a écrit, montage.json = { "<nom du mp4>": [ { "rush": 1, "start": 0.0, "end": 2.4 }, ... ] } (plans dans la vidéo finie)
+const normP = x => path.resolve(x || '').toLowerCase();
+function montageInfo(it, dem) {
+  if (it.kind !== 'motion') return null;
+  const vp = it.versions.map(v => normP(path.dirname(v.path)));
+  const r = dem.find(d => d.kind === 'montage' && d.outDir && vp.includes(normP(d.outDir)));
+  if (!r) return null;
+  let plans = {};
+  try { const j = JSON.parse(fs.readFileSync(path.join(r.outDir, 'montage.json'), 'utf8'));
+    for (const v of it.versions) { const l = j[path.basename(v.path)]; if (Array.isArray(l)) plans[v.id] = l.map(x => ({ rush: +x.rush, start: +x.start || 0, end: +x.end || 0 })).filter(x => x.rush > 0 && x.end > x.start); } } catch {}
+  return { reqId: r.id, rushes: r.rushes.map((x, i) => ({ n: i + 1, title: x.title, fileId: x.fileId, path: x.path, t0: x.t0, t1: x.t1, script: x.script || '', consigne: x.consigne || '' })), plans };
+}
 function publicCatalog() {
-  const strip = it => ({ ...it, versions: it.versions.map(v => ({ id: v.id, label: v.label, path: v.path, copies: v.copies, w: v.w, h: v.h, dur: v.dur, size: v.size, mtime: v.mtime, proxy: v.needsProxy ? fs.existsSync(proxyPath(v)) : true })) });
+  const dem = loadDem();
+  const strip = it => ({ ...it, montage: montageInfo(it, dem), versions: it.versions.map(v => ({ id: v.id, label: v.label, path: v.path, copies: v.copies, w: v.w, h: v.h, dur: v.dur, size: v.size, mtime: v.mtime, proxy: v.needsProxy ? fs.existsSync(proxyPath(v)) : true })) });
   return { ...CATALOG, motions: CATALOG.motions.map(strip), clips: CATALOG.clips.map(strip), proxy: proxyState };
 }
 
@@ -463,6 +489,14 @@ const server = http.createServer(async (req, res) => {
         inserts: (b.inserts || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, t0: +x.t0 || 0, t1: +x.t1 || 0, note: (x.note || '').trim() })), text: (b.text || '').trim(),
         image, mdFile: path.join(dir, 'demande.md'),
       };
+      if (Array.isArray(b.rushChanges) && b.rushChanges.length) {
+        d.montageReq = b.montageReq || null;
+        d.rushChanges = b.rushChanges.map(x => {
+          const rp = x.replace && FILES.get(x.replace.fileId);
+          return { n: +x.n, title: x.title, path: x.path, fileId: x.fileId, script: (x.script || '').trim(), segs: (x.segs || []).map(s => [+s[0], +s[1]]),
+            change: (x.change || '').trim(), replace: rp ? { fileId: x.replace.fileId, title: x.replace.title, path: rp.path, t0: +x.replace.t0 || 0, t1: +x.replace.t1 || 0 } : null };
+        }).filter(x => x.change || x.replace);
+      }
       d.prompt = promptText(d);
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
       const list = loadDem(); list.unshift(d); saveDem(list);

@@ -4,6 +4,8 @@ Petite application de bureau (Windows) qui rassemble au même endroit toutes les
 
 **+ Monter une vidéo** : on aligne dans des carrés les rushes de la bibliothèque à utiliser (avec le passage à garder, dans l'ordre voulu), on dépose son audio de voix off, sous chaque rush on écrit le passage de l'audio qui tombe dessus et sa consigne de montage, puis des consignes pour toute la vidéo. Le tout part comme une demande de montage.
 
+Sur une vidéo sortie d'un montage, la demande de changement a un mode **Rush par rush** : chaque rush est listé avec ses passages dans la vidéo (clic pour y aller), une case pour le changement voulu et un bouton pour le remplacer par un autre clip.
+
 ## Ce qu'il faut
 
 - Windows 10 ou 11

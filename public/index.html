@@ -85,6 +85,8 @@
 
     <form class="ask" id="ask">
       <h2 id="ask-title">Demander un changement</h2>
+      <div class="seg ask-mode" id="ask-mode" hidden><button type="button" data-m="all" class="on">Toute la vidéo</button><button type="button" data-m="rush">Rush par rush</button></div>
+      <div class="rush-edit" id="rush-edit" hidden></div>
       <div class="field">
         <label>Passage</label>
         <div class="range-row">
@@ -108,7 +110,7 @@
         <label>Type de changement</label>
         <div class="types" id="types"></div>
       </div>
-      <div class="field">
+      <div class="field keep">
         <label for="text" id="text-label">Ce que tu veux changer</label>
         <textarea id="text" rows="5" placeholder="Ex. : le mot « jambes » arrive trop tôt, décale-le sur la voix. Mets le texte un peu plus haut."></textarea>
       </div>
