@@ -359,6 +359,9 @@ const SFX_MINE = 'Mes sons';
 const SFX_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i;
 const sfxDurs = new Map(); let SFXL = [];
 const SFX_FAV = path.join(SFX, 'favoris.json');
+// dossiers perso pour ranger les vidéos (virtuels : les fichiers ne bougent pas)
+const DIRS = path.join(APP, 'dossiers.json');
+const loadDirs = () => { try { return JSON.parse(fs.readFileSync(DIRS, 'utf8')); } catch { return { folders: [] }; } };
 const loadFav = () => { try { return new Set(JSON.parse(fs.readFileSync(SFX_FAV, 'utf8'))); } catch { return new Set(); } };
 async function sfxList() {
   const files = [];
@@ -565,6 +568,16 @@ const server = http.createServer(async (req, res) => {
       if (scanning) await scanning.catch(() => {});
       scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null); await scanning;
       return json(res, { ok: true });
+    }
+    if (p === '/api/dossiers' && req.method === 'GET') return json(res, loadDirs());
+    if (p === '/api/dossiers' && req.method === 'PUT') {
+      const b = await body(req); const ids = new Set();
+      const folders = (Array.isArray(b.folders) ? b.folders : []).slice(0, 2000).filter(f => f && /^\w{1,24}$/.test(f.id) && !ids.has(f.id) && ids.add(f.id))
+        .map(f => ({ id: f.id, name: String(f.name || 'Dossier').slice(0, 80), parent: typeof f.parent === 'string' ? f.parent : null, view: f.view === 'clips' ? 'clips' : 'motions',
+          items: [...new Set((Array.isArray(f.items) ? f.items : []).filter(x => typeof x === 'string' && /^\w{1,40}$/.test(x)))] }));
+      folders.forEach(f => { if (f.parent && !ids.has(f.parent)) f.parent = null; });
+      fs.writeFileSync(DIRS + '.tmp', JSON.stringify({ folders }, null, 1)); fs.renameSync(DIRS + '.tmp', DIRS);
+      return json(res, { folders });
     }
     if (p === '/api/sfx' && req.method === 'GET') return json(res, await sfxList());
     if ((m = p.match(/^\/sfx\/(\w+)$/))) { const s = await sfxById(m[1]); return s ? sendFile(req, res, s.path, 'max-age=3600') : (res.writeHead(404), res.end()); }

@@ -7,7 +7,7 @@ const day = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month
 const api = async (url, opt = {}) => { const r = await fetch(url, { headers: { 'content-type': 'application/json' }, ...opt, body: opt.body ? JSON.stringify(opt.body) : undefined }); return r.json(); };
 function toast(msg, ms = 3800) { const t = $('#toast'); t.innerHTML = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), ms); }
 
-const S = { view: 'motions', cat: null, q: '', sort: 'cat', cat_: null, reqs: [], item: null, ver: null };
+const S = { view: 'motions', cat: null, dir: null, q: '', sort: 'cat', cat_: null, reqs: [], item: null, ver: null };
 const TYPES_MOTION = ['Texte / sous-titres', 'Timing', 'Animation', 'Couleurs / style', 'Voix / son', 'Couper / raccourcir', 'Image / clip', 'Autre'];
 const TYPES_CLIP = ['À utiliser dans un reel', 'Passage à couper', 'Ralenti', 'Recadrer', 'Autre'];
 
@@ -16,6 +16,7 @@ async function load(rescan) {
   S.cat_ = rescan ? await api('/api/rescan', { method: 'POST' }) : await api('/api/catalog');
   S.reqs = await api('/api/requests');
   await loadSfx().catch(() => {});
+  D.folders = (await api('/api/dossiers').catch(() => ({}))).folders || [];
   counts(); renderCats(); render(); proxyStatus(S.cat_.proxy);
 }
 function counts() {
@@ -33,17 +34,20 @@ function renderCats() {
   const box = $('#cats');
   if (S.view === 'requests' || S.view === 'montage') { box.innerHTML = ''; return; }
   if (S.view === 'sfx') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${FX.list.length}</span></button><button data-cat="${FAVCAT}" class="fav-cat ${S.cat === FAVCAT ? 'on' : ''}">${FAVCAT} <span>${nFav()}</span></button>` + sfxCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${FX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
-  box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${items().length}</span></button>` +
-    cats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${items().filter(i => i.category === c).length}</span></button>`).join('');
+  box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat && !S.dir ? 'on' : ''}">Tout <span>${items().length}</span></button>` +
+    cats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${items().filter(i => i.category === c).length}</span></button>`).join('') +
+    `<div class="lbl dir-lbl" data-dirdrop="">Mes dossiers<button class="dir-add" data-dirnew="" title="Nouveau dossier">+</button></div>` +
+    (dirKids(null).length ? dirTree(null, 0) : `<div class="dir-empty">Crée un dossier avec <b>+</b>, puis glisse des vidéos dessus.</div>`);
 }
 function card(it) {
   const v = ver(it); const n = openReqs(it);
   const badges = [];
   if (it.versions.length > 1) badges.push(`<span class="badge t">${it.versions.length} versions</span>`);
   if (it.tag && it.kind === 'clip') badges.push(`<span class="badge">${esc(it.tag)}</span>`);
+  const fd = !S.dir && dirOf(it.id); if (fd) badges.push(`<span class="badge d">📁 ${esc(fd.name)}</span>`);
   if (n) badges.push(`<span class="badge w">${n} demande${n > 1 ? 's' : ''}</span>`);
   const meta = it.kind === 'motion' ? `${esc(v.label)} · ${day(it.date)}` : `${v.w}×${v.h} · ${day(it.date)}`;
-  return `<button class="card" data-id="${it.id}">
+  return `<button class="card" draggable="true" data-id="${it.id}">
     <div class="th"><div class="bgb" style="background-image:url(/thumb/${v.id}.jpg)"></div>
       <img loading="lazy" src="/thumb/${v.id}.jpg" onload="this.classList.add('ok')" alt="">
       <div class="play"><i><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg></i></div>
@@ -58,6 +62,9 @@ function render() {
   if (S.view === 'sfx') return renderSfxLib();
   if (S.view === 'requests') return renderReqs();
   if (S.view === 'montage') return renderMontage();
+  $('#sort').options[0].textContent = S.dir ? 'Mon ordre' : 'Par catégorie';
+  if (S.dir && !D.folders.some(f => f.id === S.dir && f.view === S.view)) S.dir = null;
+  if (S.dir) return renderDir();
   const q = S.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   let list = items().filter(i => (!S.cat || i.category === S.cat) &&
     (!q || (i.title + ' ' + i.category + ' ' + (i.tag || '') + ' ' + i.name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q)));
@@ -169,11 +176,11 @@ setInterval(async () => {
 function goView(view) {
   document.querySelectorAll('.nav button').forEach(x => x.classList.toggle('on', x.dataset.view === view));
   $('#b-montage').classList.toggle('on', view === 'montage');
-  S.view = view; S.cat = null; $('#grid').scrollTop = 0; renderCats(); render();
+  S.view = view; S.cat = null; S.dir = null; closeCtx(); $('#grid').scrollTop = 0; renderCats(); render();
 }
 document.querySelector('.nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) goView(b.dataset.view); });
 $('#b-montage').onclick = () => goView('montage');
-$('#cats').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.cat = b.dataset.cat || null; renderCats(); render(); $('#grid').scrollTop = 0; });
+$('#cats').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || dirBtn(b)) return; S.cat = b.dataset.cat || null; S.dir = null; renderCats(); render(); $('#grid').scrollTop = 0; });
 $('#q').addEventListener('input', e => { S.q = e.target.value; render(); });
 $('#sort').addEventListener('change', e => { S.sort = e.target.value; render(); });
 $('#rescan').addEventListener('click', async () => { toast('Recherche des nouvelles vidéos…'); await load(true); toast('Médiathèque à jour ✓'); });
@@ -890,5 +897,113 @@ $('#grid').addEventListener('click', async e => {
   e.preventDefault(); document.querySelector('#clip-drop')?.classList.toggle('over', t === 'dragover');
   if (t === 'drop' && e.dataTransfer.files.length) uploadClips([...e.dataTransfer.files]);
 }));
+
+// ---------------------------------------------------------------- mes dossiers (rangement libre, les fichiers ne bougent pas)
+const D = { folders: [] };
+let DRAG = null, DRAGDIR = null;
+const dirsV = () => D.folders.filter(f => f.view === S.view);
+const dirById = id => D.folders.find(f => f.id === id);
+const dirKids = id => dirsV().filter(f => (f.parent || null) === id).sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
+const dirOf = itemId => dirsV().find(f => f.items.includes(itemId));
+const dirItems = f => f.items.map(findItem).filter(Boolean);
+const dirDesc = id => dirKids(id).flatMap(k => [k.id, ...dirDesc(k.id)]);
+const dirPath = f => { const l = []; for (let x = f; x; x = x.parent ? dirById(x.parent) : null) l.unshift(x); return l; };
+function dirTree(parent, depth) {
+  return dirKids(parent).map(f => `<button data-dir="${f.id}" draggable="true" class="dir ${S.dir === f.id ? 'on' : ''}" style="padding-left:${12 + depth * 14}px"><i>${S.dir === f.id ? '📂' : '📁'}</i><b>${esc(f.name)}</b><span>${dirItems(f).length || ''}</span></button>` + dirTree(f.id, depth + 1)).join('');
+}
+async function saveDirs() {
+  const r = await api('/api/dossiers', { method: 'PUT', body: { folders: D.folders } }).catch(() => null);
+  if (!r?.folders) return toast('Oups : le rangement n\'a pas pu être enregistré');
+  D.folders = r.folders;
+}
+const redraw = () => { renderCats(); render(); };
+async function newFolder(parent, withItem) {
+  const name = (prompt(parent ? `Nom du sous-dossier dans « ${dirById(parent).name} » :` : 'Nom du nouveau dossier :', 'Nouveau dossier') || '').trim(); if (!name) return null;
+  const f = { id: Math.random().toString(36).slice(2, 10), name, parent: parent || null, view: S.view, items: [] };
+  D.folders.push(f);
+  if (withItem) { dirsV().forEach(x => x.items = x.items.filter(i => i !== withItem)); f.items.push(withItem); }
+  await saveDirs(); redraw(); toast(`📁 Dossier « ${esc(name)} » créé${withItem ? ' et vidéo rangée dedans' : ''}`); return f.id;
+}
+async function moveTo(fid, itemId) {
+  const f = dirById(fid); if (!f) return;
+  if (f.items.includes(itemId)) return;
+  dirsV().forEach(x => x.items = x.items.filter(i => i !== itemId)); f.items.push(itemId);
+  await saveDirs(); redraw(); toast(`Rangé dans « ${esc(f.name)} »`);
+}
+async function unfile(itemId) { dirsV().forEach(x => x.items = x.items.filter(i => i !== itemId)); await saveDirs(); redraw(); toast('Retiré du dossier (la vidéo reste dans la médiathèque)'); }
+async function moveDir(id, parent) {
+  if (id === parent || (parent && dirDesc(id).includes(parent))) return toast('Impossible de ranger un dossier dans lui-même');
+  const f = dirById(id); if ((f.parent || null) === (parent || null)) return;
+  f.parent = parent || null; await saveDirs(); redraw(); toast(parent ? `« ${esc(f.name)} » déplacé dans « ${esc(dirById(parent).name)} »` : `« ${esc(f.name)} » remis à la racine`);
+}
+function dirBtn(b) {
+  if (b.dataset.dirnew != null) { newFolder(b.dataset.dirnew || null).then(id => { if (id && b.dataset.dirnew) { S.dir = b.dataset.dirnew; redraw(); } }); return true; }
+  if (b.dataset.dir) { S.dir = b.dataset.dir; S.cat = null; closeCtx(); redraw(); $('#grid').scrollTop = 0; return true; }
+  if (b.dataset.dirgo != null) { S.dir = b.dataset.dirgo || null; redraw(); return true; }
+  if (b.dataset.dirren) { const f = dirById(b.dataset.dirren); const n = (prompt('Nouveau nom du dossier :', f.name) || '').trim(); if (n && n !== f.name) { f.name = n; saveDirs().then(redraw); } return true; }
+  if (b.dataset.dirdel) {
+    const f = dirById(b.dataset.dirdel); const sub = dirDesc(f.id);
+    if (!confirm(`Supprimer le dossier « ${f.name} »${sub.length ? ` et ses ${sub.length} sous-dossier(s)` : ''} ?\n\nLes vidéos ne sont pas supprimées : elles restent dans la médiathèque, simplement plus rangées.`)) return true;
+    const gone = new Set([f.id, ...sub]); D.folders = D.folders.filter(x => !gone.has(x.id));
+    if (gone.has(S.dir)) S.dir = f.parent || null; saveDirs().then(redraw); return true;
+  }
+  return false;
+}
+function renderDir() {
+  const f = dirById(S.dir); const grid = $('#grid'); const cls = S.view === 'clips' ? 'grid clips in-dir' : 'grid in-dir';
+  const q = S.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  let list = dirItems(f).filter(i => !q || (i.title + ' ' + i.category + ' ' + (i.tag || '') + ' ' + i.name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q));
+  if (S.sort !== 'cat') list.sort({ new: (a, b) => b.date - a.date, old: (a, b) => a.date - b.date, az: (a, b) => a.title.localeCompare(b.title, 'fr') }[S.sort]);
+  const crumbs = `<button data-dirgo="">Mes dossiers</button>` + dirPath(f).map((x, i, a) => ` <em>›</em> ${i === a.length - 1 ? `<b>${esc(x.name)}</b>` : `<button data-dirgo="${x.id}">${esc(x.name)}</button>`}`).join('');
+  const kids = dirKids(f.id);
+  grid.innerHTML = `<div class="dir-bar"><div class="crumbs">${crumbs}</div><span class="grow"></span>
+      <button class="ghost sm" data-dirnew="${f.id}">+ Sous-dossier</button><button class="ghost sm" data-dirren="${f.id}">Renommer</button><button class="ghost sm" data-dirdel="${f.id}">Supprimer le dossier</button></div>` +
+    (kids.length ? `<div class="dir-tiles">${kids.map(k => `<button class="dir-tile" data-dir="${k.id}"><i>📁</i><b>${esc(k.name)}</b><span>${dirItems(k).length} vidéo${dirItems(k).length > 1 ? 's' : ''}${dirKids(k.id).length ? ` · ${dirKids(k.id).length} dossier(s)` : ''}</span></button>`).join('')}</div>` : '') +
+    (list.length ? `<div class="dir-hint">${S.sort === 'cat' ? 'Glisse les vidéos pour changer leur ordre · ' : ''}clic droit sur une vidéo pour la ranger ailleurs</div><div class="${cls}">${list.map(card).join('')}</div>`
+      : `<div class="empty">${q ? 'Rien ne correspond.' : 'Ce dossier est vide.<br>Glisse des vidéos sur son nom dans la barre de gauche, ou fais un clic droit sur une vidéo → « Ranger dans… ».'}</div>`);
+}
+$('#grid').addEventListener('click', e => { const b = e.target.closest('[data-dir],[data-dirgo],[data-dirnew],[data-dirren],[data-dirdel]'); if (b && (S.view === 'motions' || S.view === 'clips')) dirBtn(b); });
+// glisser-déposer : vidéo → dossier, vidéo → nouvelle place, dossier → dossier
+document.addEventListener('dragstart', e => {
+  const c = e.target.closest?.('.card[data-id]'); const d = e.target.closest?.('.cats [data-dir]');
+  if (c && (S.view === 'motions' || S.view === 'clips')) { DRAG = c.dataset.id; e.dataTransfer.setData('text/plain', 'video'); e.dataTransfer.effectAllowed = 'move'; c.classList.add('dragging'); document.body.classList.add('dragging-vid'); }
+  else if (d) { DRAGDIR = d.dataset.dir; e.dataTransfer.setData('text/plain', 'dossier'); e.dataTransfer.effectAllowed = 'move'; document.body.classList.add('dragging-vid'); }
+});
+const clearOver = () => document.querySelectorAll('.over-dir,.drop-before,.drop-after').forEach(x => x.classList.remove('over-dir', 'drop-before', 'drop-after'));
+document.addEventListener('dragover', e => {
+  if (!DRAG && !DRAGDIR) return;
+  const t = e.target.closest?.('[data-dir],[data-dirdrop]'); const c = DRAG && S.dir && S.sort === 'cat' && e.target.closest?.('.in-dir .card[data-id]');
+  clearOver();
+  if (t && t.dataset.dir !== DRAGDIR && !(DRAG && t.dataset.dirdrop != null)) { e.preventDefault(); t.classList.add('over-dir'); }
+  else if (c && c.dataset.id !== DRAG) { e.preventDefault(); const r = c.getBoundingClientRect(); c.classList.add(e.clientX < r.left + r.width / 2 ? 'drop-before' : 'drop-after'); }
+});
+document.addEventListener('drop', async e => {
+  if (!DRAG && !DRAGDIR) return;
+  const t = e.target.closest?.('[data-dir],[data-dirdrop]'); const c = DRAG && S.dir && e.target.closest?.('.in-dir .card[data-id]');
+  const item = DRAG, dir = DRAGDIR; const before = c?.classList.contains('drop-before'); clearOver();
+  if (t) { e.preventDefault(); if (item && t.dataset.dir) await moveTo(t.dataset.dir, item); else if (dir) await moveDir(dir, t.dataset.dir || null); return; }
+  if (c && item && c.dataset.id !== item) {
+    e.preventDefault(); const f = dirById(S.dir);
+    const l = f.items.filter(i => i !== item); dirsV().forEach(x => { if (x !== f) x.items = x.items.filter(i => i !== item); });
+    let k = l.indexOf(c.dataset.id); if (!before) k++; l.splice(k, 0, item); f.items = l; await saveDirs(); redraw();
+  }
+});
+document.addEventListener('dragend', () => { DRAG = DRAGDIR = null; clearOver(); document.querySelectorAll('.card.dragging').forEach(x => x.classList.remove('dragging')); document.body.classList.remove('dragging-vid'); });
+// clic droit sur une vidéo : ranger dans…
+function closeCtx() { $('#ctx')?.remove(); }
+$('#grid').addEventListener('contextmenu', e => {
+  const c = e.target.closest('.card[data-id]'); if (!c || !(S.view === 'motions' || S.view === 'clips')) return;
+  e.preventDefault(); closeCtx(); const id = c.dataset.id; const cur = dirOf(id); const it = findItem(id);
+  const tree = (p, d) => dirKids(p).map(f => `<button data-ctxdir="${f.id}" style="padding-left:${12 + d * 14}px" class="${cur?.id === f.id ? 'cur' : ''}">${cur?.id === f.id ? '✓' : '📁'} ${esc(f.name)}</button>` + tree(f.id, d + 1)).join('');
+  const m = document.createElement('div'); m.id = 'ctx'; m.className = 'ctx';
+  m.innerHTML = `<div class="ctx-h">${esc(it.title)}</div><div class="ctx-l">Ranger dans…</div>${tree(null, 0)}<button data-ctxnew>＋ Nouveau dossier…</button>${cur ? `<hr><button data-ctxout>Retirer de « ${esc(cur.name)} »</button>` : ''}<hr><button data-ctxopen>▶ Ouvrir la vidéo</button>`;
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect(); m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + 'px';
+  m.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; closeCtx();
+    if (b.dataset.ctxdir) moveTo(b.dataset.ctxdir, id); else if (b.dataset.ctxnew != null) newFolder(null, id); else if (b.dataset.ctxout != null) unfile(id); else if (b.dataset.ctxopen != null) openItem(it); };
+});
+document.addEventListener('mousedown', e => { if (!e.target.closest('#ctx')) closeCtx(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
+$('#grid').addEventListener('scroll', closeCtx);
 
 load();
