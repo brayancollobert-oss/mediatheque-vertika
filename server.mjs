@@ -55,9 +55,10 @@ async function probe(file, st) {
 }
 
 // ---------------------------------------------------------------- catalogue
-const EXCLUDE = new Set(['marco-01', 'Marco', 'lolotte en vidéo', 'examples', 'node_modules', 'mediatheque', 'STUDIO-V2', 'templates', 'patterns', 'renders']);
+const EXCLUDE = new Set(['Mes clips', 'marco-01', 'Marco', 'lolotte en vidéo', 'examples', 'node_modules', 'mediatheque', 'STUDIO-V2', 'templates', 'patterns', 'renders']);
 const MOTION_CATS = ['Vertika · Style C (Motion)', 'Vertika · Style A', 'Vertika · Reels oct.–nov.', 'Climbeo', 'Clients & autres projets'];
-const CLIP_CATS = ['Vidéo escalade', 'Vidéo escalade 2', 'Escalade (WhatsApp)', 'Rushs des reels Vertika', 'Technique · bras tendus', 'Exercices matériel'];
+const CLIPS_MINE = path.join(MD, 'Mes clips');   // clips ajoutés depuis la médiathèque
+const CLIP_CATS = ['Mes clips', 'Vidéo escalade', 'Vidéo escalade 2', 'Escalade (WhatsApp)', 'Rushs des reels Vertika', 'Technique · bras tendus', 'Exercices matériel'];
 
 function motionCat(name, origin) {
   if (origin === 'C') return MOTION_CATS[0];
@@ -186,6 +187,7 @@ async function scan() {
     // 3) clips de grimpe
     const clips = []; const seen = new Set();
     const sources = [
+      [CLIPS_MINE, 'Mes clips'],
       [path.join(SA, 'Vidéo escalade'), 'Vidéo escalade'], [path.join(MD, 'Vidéo escalade'), 'Vidéo escalade'],
       [path.join(SA, 'Vidéo escalade 2'), 'Vidéo escalade 2'], [path.join(MD, 'Vidéo escalade 2'), 'Vidéo escalade 2'],
       [path.join(SA, 'Escalade'), 'Escalade (WhatsApp)'], [path.join(SA, 'Moi'), 'Escalade (WhatsApp)'],
@@ -205,7 +207,7 @@ async function scan() {
         clips.push({
           k, id: sha('clip:' + p), kind: 'clip', dir: path.dirname(p), name: path.basename(p),
           title: clipTitle(p), category: cat, tag: tag || (rec ? path.basename(path.dirname(p)) : null),
-          versions: [e], defaultVersion: e.id, date: clipDate(p, st),
+          versions: [e], defaultVersion: e.id, date: clipDate(p, st), mine: cat === 'Mes clips',
         });
       }
     }
@@ -536,6 +538,33 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
       const list = loadDem(); list.unshift(d); saveDem(list);
       return json(res, d);
+    }
+    if (p === '/api/clips' && req.method === 'POST') {
+      const raw = (u.searchParams.get('name') || 'clip').slice(0, 150);
+      const ext = path.extname(raw).toLowerCase();
+      if (!VIDEO.test(raw)) return json(res, { error: 'format non reconnu (mp4, mov, m4v, webm)' }, 400);
+      fs.mkdirSync(CLIPS_MINE, { recursive: true });
+      const base = path.basename(raw, path.extname(raw)).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim() || 'clip';
+      let file = path.join(CLIPS_MINE, base + ext); for (let k = 2; fs.existsSync(file); k++) file = path.join(CLIPS_MINE, `${base} (${k})${ext}`);
+      const part = file + '.envoi';
+      let size = 0, tooBig = false;
+      await new Promise((ok, ko) => { const w = fs.createWriteStream(part); req.on('data', d => { size += d.length; if (size > 4e9 && !tooBig) { tooBig = true; req.unpipe(w); w.end(); } }); req.on('aborted', () => { w.end(); }); req.pipe(w); w.on('finish', ok); w.on('error', ko); });
+      if (tooBig) { fs.rmSync(part, { force: true }); return json(res, { error: 'vidéo trop lourde (4 Go max)' }, 400); }
+      const info = await probe(part, fs.statSync(part));
+      if (!info.w || !info.dur) { fs.rmSync(part, { force: true }); return json(res, { error: 'pas de vidéo lisible dans ce fichier' }, 400); }
+      fs.renameSync(part, file);
+      if (scanning) await scanning.catch(() => {});
+      scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null); await scanning;
+      const c = CATALOG.clips.find(x => x.versions[0].path === file);
+      return json(res, { ok: true, id: c?.id, title: c?.title });
+    }
+    if ((m = p.match(/^\/api\/clips\/(\w+)$/)) && req.method === 'DELETE') {
+      const c = CATALOG.clips.find(x => x.id === m[1]);
+      if (!c || !c.mine) return json(res, { error: 'seuls les clips que tu as ajoutés peuvent être supprimés' }, 400);
+      fs.rmSync(c.versions[0].path, { force: true });
+      if (scanning) await scanning.catch(() => {});
+      scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null); await scanning;
+      return json(res, { ok: true });
     }
     if (p === '/api/sfx' && req.method === 'GET') return json(res, await sfxList());
     if ((m = p.match(/^\/sfx\/(\w+)$/))) { const s = await sfxById(m[1]); return s ? sendFile(req, res, s.path, 'max-age=3600') : (res.writeHead(404), res.end()); }

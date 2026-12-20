@@ -47,7 +47,7 @@ function card(it) {
     <div class="th"><div class="bgb" style="background-image:url(/thumb/${v.id}.jpg)"></div>
       <img loading="lazy" src="/thumb/${v.id}.jpg" onload="this.classList.add('ok')" alt="">
       <div class="play"><i><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg></i></div>
-      <div class="badges">${badges.join('')}</div><span class="dur">${dur(v.dur)}</span></div>
+      <div class="badges">${badges.join('')}</div><span class="dur">${dur(v.dur)}</span>${it.mine ? `<span class="cdel" data-delclip="${it.id}" title="Supprimer ce clip">✕</span>` : ''}</div>
     <div class="info"><div class="ti">${esc(it.title)}</div><div class="me">${meta}</div></div></button>`;
 }
 function render() {
@@ -62,16 +62,18 @@ function render() {
   let list = items().filter(i => (!S.cat || i.category === S.cat) &&
     (!q || (i.title + ' ' + i.category + ' ' + (i.tag || '') + ' ' + i.name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q)));
   const cls = S.view === 'clips' ? 'grid clips' : 'grid';
-  if (!list.length) { grid.innerHTML = `<div class="empty">Rien ne correspond.</div>`; return; }
+  const drop = S.view === 'clips' ? clipDrop() : '';
+  if (!list.length) { grid.innerHTML = drop + `<div class="empty">Rien ne correspond.</div>`; return; }
   if (S.sort === 'cat') {
     list.sort((a, b) => b.date - a.date);
     grid.innerHTML = cats().filter(c => list.some(i => i.category === c)).map(c => {
       const l = list.filter(i => i.category === c);
       return `<div class="group"><h2>${esc(c)} <span>${l.length}</span></h2><div class="${cls}">${l.map(card).join('')}</div></div>`;
     }).join('');
+    grid.insertAdjacentHTML('afterbegin', drop);
   } else {
     const f = { new: (a, b) => b.date - a.date, old: (a, b) => a.date - b.date, az: (a, b) => a.title.localeCompare(b.title, 'fr') }[S.sort];
-    grid.innerHTML = `<div class="${cls}">${list.sort(f).map(card).join('')}</div>`;
+    grid.innerHTML = drop + `<div class="${cls}">${list.sort(f).map(card).join('')}</div>`;
   }
 }
 function renderReqs() {
@@ -130,7 +132,7 @@ function proxyStatus(p) {
 setInterval(async () => {
   const st = await api('/api/status').catch(() => null); if (!st) return;
   // l'interface a été améliorée : on recharge la fenêtre (sauf si une vidéo ou le choix d'un clip est ouvert)
-  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden && $('#sfxpk').hidden) { location.reload(); return; }
+  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden && $('#sfxpk').hidden && !(typeof CL !== 'undefined' && CL.busy)) { location.reload(); return; }
   S.ui = S.ui || st.ui;
   S.cat_.proxy = st.proxy; proxyStatus(st.proxy);
   if (st.sig && S.cat_.sig && st.sig !== S.cat_.sig) {
@@ -837,5 +839,56 @@ V.addEventListener('play', () => { fxLast = V.currentTime - 0.01; });
   }
   fxLast = V.currentTime; requestAnimationFrame(fxLoop);
 })();
+
+// ---------------------------------------------------------------- ajouter mes propres clips
+const CL = { busy: null };
+function clipDrop() {
+  if (CL.busy) return `<div class="adrop clip-drop busy" id="clip-drop"><b>${esc(CL.busy)}</b></div>`;
+  return `<div class="adrop clip-drop" id="clip-drop"><svg viewBox="0 0 24 24"><path d="M12 3v11M8 10l4 4 4-4M5 17v3h14v-3"/></svg><div><b>Ajoute tes clips de grimpe</b><span>Glisse tes vidéos ici (mp4, mov…) : elles sont copiées dans « Mes clips » et utilisables dans tes montages.</span></div><button class="ghost" id="clip-pick">Choisir des vidéos…</button></div>`;
+}
+function setClipBusy(t) { CL.busy = t; const d = $('#clip-drop'); if (d) d.outerHTML = clipDrop(); }
+function sendClip(f, i, n) {
+  return new Promise(ok => {
+    const x = new XMLHttpRequest(); x.open('POST', '/api/clips?name=' + encodeURIComponent(f.name));
+    const lbl = n > 1 ? ` (${i}/${n})` : '';
+    x.upload.onprogress = e => { if (e.lengthComputable) setClipBusy(e.loaded < e.total ? `Envoi de « ${f.name} »${lbl} : ${Math.round(e.loaded / e.total * 100)} %` : `Préparation de « ${f.name} »${lbl} (vignette, lecture)…`); };
+    x.onload = () => { try { ok(JSON.parse(x.responseText)); } catch { ok({ error: 'réponse illisible' }); } };
+    x.onerror = () => ok({ error: 'envoi interrompu' });
+    x.send(f);
+  });
+}
+async function uploadClips(files) {
+  if (CL.busy) return toast('Un envoi est déjà en cours, attends qu\'il finisse 🙂');
+  const vids = files.filter(f => /\.(mp4|mov|m4v|webm)$/i.test(f.name));
+  files.filter(f => !vids.includes(f)).forEach(f => toast(`« ${esc(f.name)} » n'est pas une vidéo (mp4, mov, m4v, webm)`));
+  if (!vids.length) return;
+  let ok = 0;
+  for (const [i, f] of vids.entries()) {
+    setClipBusy(`Envoi de « ${f.name} »…`);
+    const d = await sendClip(f, i + 1, vids.length);
+    if (d.error) toast('Oups : ' + esc(d.error)); else ok++;
+  }
+  CL.busy = null;
+  S.cat_ = await api('/api/catalog'); counts();
+  if (S.view === 'clips' && $('#player').hidden) { if (ok) S.cat = 'Mes clips'; renderCats(); render(); }
+  if (ok) toast(`✓ ${ok} clip${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} dans « Mes clips »`);
+}
+$('#clip-file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) uploadClips(f); };
+$('#grid').addEventListener('click', async e => {
+  if (S.view !== 'clips') return;
+  if (e.target.closest('#clip-pick')) return $('#clip-file').click();
+  const del = e.target.closest('[data-delclip]'); if (!del) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  const c = S.cat_.clips.find(x => x.id === del.dataset.delclip);
+  if (!c || !confirm(`Supprimer « ${c.title} » de « Mes clips » ?\n\nLe fichier copié dans la médiathèque sera effacé (ta vidéo d'origine n'est pas touchée).`)) return;
+  const r = await api('/api/clips/' + c.id, { method: 'DELETE' }); if (r.error) return toast('Oups : ' + esc(r.error));
+  S.cat_ = await api('/api/catalog'); counts(); renderCats(); render(); toast('Clip supprimé');
+}, true);
+['dragover', 'drop'].forEach(t => window.addEventListener(t, e => {
+  if (S.view !== 'clips' || !$('#player').hidden || !$('#picker').hidden) return;
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault(); document.querySelector('#clip-drop')?.classList.toggle('over', t === 'dragover');
+  if (t === 'drop' && e.dataTransfer.files.length) uploadClips([...e.dataTransfer.files]);
+}));
 
 load();
