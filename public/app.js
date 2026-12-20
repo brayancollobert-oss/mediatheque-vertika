@@ -16,6 +16,7 @@ async function load(rescan) {
   S.cat_ = rescan ? await api('/api/rescan', { method: 'POST' }) : await api('/api/catalog');
   S.reqs = await api('/api/requests');
   await loadSfx().catch(() => {});
+  await loadGifs().catch(() => {});
   D.folders = (await api('/api/dossiers').catch(() => ({}))).folders || [];
   counts(); renderCats(); render(); proxyStatus(S.cat_.proxy);
 }
@@ -34,6 +35,7 @@ function renderCats() {
   const box = $('#cats');
   if (S.view === 'requests' || S.view === 'montage') { box.innerHTML = ''; return; }
   if (S.view === 'sfx') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${FX.list.length}</span></button><button data-cat="${FAVCAT}" class="fav-cat ${S.cat === FAVCAT ? 'on' : ''}">${FAVCAT} <span>${nFav()}</span></button>` + sfxCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${FX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
+  if (S.view === 'gifs') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${GX.list.length}</span></button><button data-cat="${FAVCAT}" class="fav-cat ${S.cat === FAVCAT ? 'on' : ''}">${FAVCAT} <span>${nGifFav()}</span></button>` + gifCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${GX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
   box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat && !S.dir ? 'on' : ''}">Tout <span>${items().length}</span></button>` +
     cats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${items().filter(i => i.category === c).length}</span></button>`).join('') +
     `<div class="lbl dir-lbl" data-dirdrop="">Mes dossiers<button class="dir-add" data-dirnew="" title="Nouveau dossier">+</button></div>` +
@@ -56,10 +58,11 @@ function card(it) {
 }
 function render() {
   const grid = $('#grid');
-  $('#view-title').textContent = { motions: 'Motions', clips: 'Clips de grimpe', requests: 'Demandes de changement', montage: 'Monter une vidéo', sfx: 'Bruitages' }[S.view];
+  $('#view-title').textContent = { motions: 'Motions', clips: 'Clips de grimpe', requests: 'Demandes de changement', montage: 'Monter une vidéo', sfx: 'Bruitages', gifs: 'GIF' }[S.view];
   $('.tools').style.visibility = S.view === 'requests' || S.view === 'montage' ? 'hidden' : '';
-  $('#sort').style.display = S.view === 'sfx' ? 'none' : '';
+  $('#sort').style.display = S.view === 'sfx' || S.view === 'gifs' ? 'none' : '';
   if (S.view === 'sfx') return renderSfxLib();
+  if (S.view === 'gifs') return renderGifLib();
   if (S.view === 'requests') return renderReqs();
   if (S.view === 'montage') return renderMontage();
   $('#sort').options[0].textContent = S.dir ? 'Mon ordre' : 'Par catégorie';
@@ -96,7 +99,8 @@ function renderReqs() {
         <div class="tcs">${r.t1 > r.t0 ? `${tc(r.t0)} → ${tc(r.t1)}` : tc(r.t0)}${r.pins?.length ? ` · ${r.pins.length} repère(s)` : ''}${r.types?.length ? ' · ' + esc(r.types.join(', ')) : ''}</div>
         ${(r.rushChanges || []).map(x => `<div class="mt-rr"><b>Rush ${x.n}. ${esc(x.title)}</b> <span>${x.segs.map(g => `${tc(g[0])} → ${tc(g[1])}`).join(', ')}</span>
           ${x.change ? `<div><i>Changement</i>${esc(x.change)}</div>` : ''}${x.replace ? `<div><i>Remplacer par</i>${esc(x.replace.title)}</div>` : ''}</div>`).join('')}
-        ${r.text || (!r.rushChanges?.length && !r.sfx?.length) ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
+        ${r.text || (!r.rushChanges?.length && !r.sfx?.length && !r.gifs?.length) ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
+        ${r.gifs?.length ? `<div class="ins-sub">🎞 GIF : ${r.gifs.map(x => `<b>${esc(x.name)}</b> à ${tc(x.t)} (${String(x.dur).replace('.', ',')} s, ${esc(x.pos)}, ${x.size} %)${x.note ? ' — ' + esc(x.note) : ''}`).join(' · ')}</div>` : ''}
         ${r.sfx?.length ? `<div class="ins-sub">🔊 Bruitages : ${r.sfx.map(x => `<b>${esc(x.name)}</b> à ${tc(x.t)}${x.vol !== 1 ? ` (${Math.round(x.vol * 100)} %)` : ''}${x.note ? ' — ' + esc(x.note) : ''}`).join(' · ')}</div>` : ''}
         ${(r.inserts || []).map(x => `<div class="ins-sub">➕ À intégrer : <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
         ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
@@ -117,7 +121,7 @@ function reqMontage(r) {
     <div><div class="rh"><span class="badge mk">Montage</span><b>${esc(r.title)}</b>${statusTag(r)}</div>
       <div class="tcs">${rs.length} rush${rs.length > 1 ? 'es' : ''} · ≈ ${dur(tot)} d'images</div>
       ${rs.map((x, i) => `<div class="mt-rr"><b>${i + 1}. ${esc(x.title)}</b> <span>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}</span>
-        ${x.script ? `<div><i>Voix off</i>${esc(x.script)}</div>` : ''}${x.consigne || x.note ? `<div><i>Consigne</i>${esc(x.consigne || x.note)}</div>` : ''}</div>`).join('')}
+        ${x.script ? `<div><i>Voix off</i>${esc(x.script)}</div>` : ''}${x.consigne || x.note ? `<div><i>Consigne</i>${esc(x.consigne || x.note)}</div>` : ''}${x.gifs?.length ? `<div><i>GIF</i>${x.gifs.map(g => `${esc(g.name)} (${g.when === 'tout' ? 'tout le plan' : g.when}, ${esc(g.pos)}, ${g.size} %)`).join(' · ')}</div>` : ''}</div>`).join('')}
       ${r.audio ? `<div class="mt-lbl">Audio de voix off · ${dur(r.audio.dur)}</div><audio class="mt-aud" controls preload="none" src="/audio/${r.audio.id}"></audio>` : ''}
       ${r.script ? `<div class="mt-lbl">${r.audio ? 'Texte de l\'audio' : 'Script de la voix off'}</div><div class="txt">${esc(r.script)}</div>` : ''}
       ${r.consignes ? `<div class="mt-lbl">Consignes pour toute la vidéo</div><div class="txt">${esc(r.consignes)}</div>` : ''}
@@ -139,7 +143,7 @@ function proxyStatus(p) {
 setInterval(async () => {
   const st = await api('/api/status').catch(() => null); if (!st) return;
   // l'interface a été améliorée : on recharge la fenêtre (sauf si une vidéo ou le choix d'un clip est ouvert)
-  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden && $('#sfxpk').hidden && !(typeof CL !== 'undefined' && CL.busy)) { location.reload(); return; }
+  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden && $('#sfxpk').hidden && $('#gifpk').hidden && !(typeof CL !== 'undefined' && CL.busy)) { location.reload(); return; }
   S.ui = S.ui || st.ui;
   S.cat_.proxy = st.proxy; proxyStatus(st.proxy);
   if (st.sig && S.cat_.sig && st.sig !== S.cat_.sig) {
@@ -212,7 +216,7 @@ V.crossOrigin = 'anonymous';
 // la vidéo passe par 127.0.0.1 (et non localhost) : le navigateur ouvre alors des connexions à part,
 // la lecture ne fait jamais la queue derrière les vignettes
 const MEDIA = location.hostname === 'localhost' ? `http://127.0.0.1:${location.port}` : '';
-const P = { t0: null, t1: null, pins: [], pinning: false, loop: false, types: new Set(), inserts: [], sfx: [] };
+const P = { t0: null, t1: null, pins: [], pinning: false, loop: false, types: new Set(), inserts: [], sfx: [], gifs: [] };
 function openItem(it, verId, after) {
   S.item = it; S.ver = it.versions.find(v => v.id === verId) || ver(it);
   $('#player').hidden = false;
@@ -226,6 +230,7 @@ function openItem(it, verId, after) {
   $('#text').placeholder = isM ? 'Ex. : le mot « jambes » arrive trop tôt, cale-le sur la voix. Monte un peu le texte.' : 'Ex. : garde ce passage pour le prochain reel sur les pieds, en ralenti.';
   $('#types').innerHTML = (isM ? TYPES_MOTION : TYPES_CLIP).map(t => `<button type="button">${esc(t)}</button>`).join('');
   $('#sfx-field').style.display = isM ? '' : 'none';
+  $('#gif-field').style.display = isM ? '' : 'none';
   resetAsk(); setAskMode(it.montage ? 'rush' : 'all'); $('#ask-mode').hidden = !it.montage; loadVersion(after);
 }
 // ------------------------------------------------------------------ retouche rush par rush (vidéos sorties de « Monter une vidéo »)
@@ -367,7 +372,7 @@ $('#pin-list').addEventListener('click', e => {
 });
 $('#types').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; b.classList.toggle('on'); b.classList.contains('on') ? P.types.add(b.textContent) : P.types.delete(b.textContent); });
 
-function resetAsk() { P.sfx = []; renderSfx(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
+function resetAsk() { P.sfx = []; renderSfx(); P.gifs = []; renderGifs(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
 
 // capture annotée (image au début du passage ou au moment courant, avec repères)
 async function snapshot() {
@@ -396,7 +401,7 @@ $('#ask').addEventListener('submit', async e => {
   const text = $('#text').value.trim();
   const mt = RE.mode === 'rush' && S.item.montage;
   const rushChanges = mt ? mt.rushes.filter(x => (RE.ch[x.n] || '').trim() || RE.repl[x.n]).map(x => ({ n: x.n, title: x.title, path: x.path, fileId: x.fileId, script: x.script, segs: rushSegs(x.n), change: (RE.ch[x.n] || '').trim(), replace: RE.repl[x.n] || null })) : [];
-  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length && !P.sfx.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
+  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length && !P.sfx.length && !P.gifs.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
   const btn = $('#b-send'); btn.disabled = true;
   try {
     const png = await snapshot();
@@ -405,7 +410,8 @@ $('#ask').addEventListener('submit', async e => {
       kind: it.kind, itemId: it.id, fileId: S.ver.id, title: it.title, versionLabel: S.ver.label,
       project: it.kind === 'motion' ? it.dir : null,
       t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null,
-      sfx: P.sfx.map(x => ({ id: x.id, t: x.t, vol: x.vol, note: x.note, rush: mt ? rushAt(x.t) : null })) } });
+      sfx: P.sfx.map(x => ({ id: x.id, t: x.t, vol: x.vol, note: x.note, rush: mt ? rushAt(x.t) : null })),
+      gifs: P.gifs.map(x => ({ id: x.id, t: x.t, dur: x.dur, pos: x.pos, size: x.size, note: x.note, rush: mt ? rushAt(x.t) : null })) } });
     if (d.error) throw new Error(d.error);
     let copied = true; try { await navigator.clipboard.writeText(d.prompt); } catch { copied = false; }
     S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs(); resetAsk(); if (RE.mode === 'rush') setAskMode('rush');
@@ -440,6 +446,10 @@ $('#b-open').onclick = () => api('/api/open', { method: 'POST', body: { fileId: 
 
 // clavier
 document.addEventListener('keydown', e => {
+  if (!$('#gifpk').hidden) {
+    if (e.key === 'Escape') { if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.value) return document.activeElement.blur(); closeGifPick(); }
+    return;
+  }
   if (!$('#sfxpk').hidden) {
     if (e.key === 'Escape') { if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.value) return document.activeElement.blur(); closeSfxPick(); }
     return;
@@ -658,7 +668,8 @@ function renderSlots() {
       <div class="cap">${esc(x.title)}<small>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : `tout le clip (${dur(x.dur)})`}</small></div></div>
       <label>${M.audio ? 'Ce que dit l\'audio ici' : 'Voix off'}</label><textarea data-f="script" data-i="${i}" rows="4" placeholder="${M.audio ? 'Les mots de ton audio qui tombent sur ce plan…' : 'Ce que la voix dit sur ce plan…'}">${esc(x.script || '')}</textarea>
       <div class="vh" data-vh="${i}">${voiceHint(x)}</div>
-      <label>Consigne</label><textarea data-f="consigne" data-i="${i}" rows="3" placeholder="Ex. : ralenti, zoom sur les pieds, texte « bras tendus »…">${esc(x.consigne || '')}</textarea></div>`;
+      <label>Consigne</label><textarea data-f="consigne" data-i="${i}" rows="3" placeholder="Ex. : ralenti, zoom sur les pieds, texte « bras tendus »…">${esc(x.consigne || '')}</textarea>
+      ${mtGifs(x, i)}</div>`;
   }).join('');
   mtTotal();
 }
@@ -1007,3 +1018,185 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); 
 $('#grid').addEventListener('scroll', closeCtx);
 
 load();
+
+// ------------------------------------------------------------------ GIF
+// bibliothèque (onglet GIF), GIF placés sur la vidéo dans une demande, GIF par rush dans « Monter une vidéo »
+// les aperçus sont fabriqués par le serveur un par un : tant qu'un aperçu n'est pas prêt, l'image réessaie toute seule
+const GX = { list: [], cat: null, q: '', at: 0, target: null };
+const GIF_ORDER = ['Mes GIF', 'Réactions', 'Mèmes cultes', 'Victoire et fête', 'Effort et sport', 'Stickers et émojis'];
+const GIF_POS = ['haut gauche', 'haut centre', 'haut droite', 'centre gauche', 'centre', 'centre droite', 'bas gauche', 'bas centre', 'bas droite'];
+const GIF_WHEN = [['début', 'au début du plan'], ['milieu', 'au milieu du plan'], ['fin', 'à la fin du plan'], ['tout', 'tout le plan']];
+const gOrd = c => (GIF_ORDER.indexOf(c) + 1) || 99;
+async function loadGifs() { const l = await api('/api/gifs'); GX.list = l.sort((a, b) => gOrd(a.cat) - gOrd(b.cat) || a.cat.localeCompare(b.cat, 'fr') || a.name.localeCompare(b.name, 'fr')); $('#n-gifs').textContent = GX.list.length || ''; }
+const gifCats = () => [...new Set(GX.list.map(x => x.cat))].sort((a, b) => gOrd(a) - gOrd(b) || a.localeCompare(b, 'fr'));
+const gifFilter = (cat, q) => GX.list.filter(x => (!cat || (cat === FAVCAT ? x.fav : x.cat === cat)) && (!q || nrm(x.name + ' ' + x.cat).includes(nrm(q))));
+const nGifFav = () => GX.list.filter(x => x.fav).length;
+function gxRetry(img) {
+  const n = +(img.dataset.n || 0) + 1; img.dataset.n = n; if (n > 120) return;
+  setTimeout(() => { if (img.isConnected) img.src = img.src.replace(/\?.*$/, '') + '?r=' + n; }, n < 4 ? 700 : 1500);
+}
+const gifImg = (id, cls = '') => `<img class="${cls}" loading="lazy" src="/gif/${id}/apercu" alt="" onerror="gxRetry(this)" onload="this.classList.add('ok')">`;
+const gifTile = (x, pick) => `<div class="gx${x.fav ? ' isfav' : ''}" data-gx="${x.id}" title="${esc(x.name)}${pick ? ' — double-clic pour le choisir' : ''}">
+  <div class="gx-im">${gifImg(x.id)}</div>
+  <div class="gx-i"><b>${esc(x.name)}</b>
+    <button type="button" class="fx-star${x.fav ? ' on' : ''}" data-gfav="${x.id}" title="${x.fav ? 'Retirer des favoris' : 'Mettre en favori'}">${x.fav ? '★' : '☆'}</button>
+    ${pick ? `<button type="button" class="mini gx-add" data-gplace="${x.id}">Choisir</button>` : x.mine ? `<button type="button" class="fx-del" data-delgx="${x.id}" title="Supprimer ce GIF">✕</button>` : ''}</div></div>`;
+async function toggleGifFav(id) {
+  const x = GX.list.find(g => g.id === id); if (!x) return;
+  const r = await api(`/api/gifs/${id}/fav`, { method: 'POST', body: { fav: !x.fav } }); if (r.error) return toast('Oups : ' + esc(r.error));
+  x.fav = r.fav;
+  toast(x.fav ? `★ « ${esc(x.name)} » ajouté aux favoris` : `« ${esc(x.name)} » retiré des favoris`, 2200);
+  if (S.view === 'gifs' && $('#player').hidden) { renderCats(); render(); }
+  if (!$('#gifpk').hidden) renderGifPick();
+}
+
+// onglet GIF
+function renderGifLib() {
+  const l = gifFilter(S.cat, S.q), cs = S.cat === FAVCAT ? [] : gifCats().filter(c => l.some(x => x.cat === c));
+  const favs = S.cat ? (S.cat === FAVCAT ? l : []) : l.filter(x => x.fav);
+  const none = '<div class="empty">Pas encore de favoris : clique sur ☆ sous un GIF pour le garder ici.</div>';
+  $('#grid').innerHTML = `<div class="fxlib">
+    <div class="adrop fx-drop" id="gx-drop"><svg viewBox="0 0 24 24"><path d="M12 3v11M8 10l4 4 4-4M5 17v3h14v-3"/></svg><div><b>Ajoute tes propres GIF</b><span>Glisse des fichiers .gif ici : ils vont dans « Mes GIF ».</span></div><button class="ghost" id="gx-pick">Choisir des fichiers…</button></div>
+    <p class="hint">Pour mettre un GIF dans une vidéo : ouvre-la, place-toi au bon moment et clique sur « Ajouter un GIF » dans la demande de changement. Dans « Monter une vidéo », chaque rush a son bouton « + GIF ».</p>
+    ${favs.length ? `<div class="group"><h2 class="fav-h">${FAVCAT} <span>${favs.length}</span></h2><div class="gx-grid">${favs.map(x => gifTile(x)).join('')}</div></div>` : S.cat === FAVCAT ? none : ''}
+    ${cs.length ? cs.map(c => { const g = l.filter(x => x.cat === c); return `<div class="group"><h2>${esc(c)} <span>${g.length}</span></h2><div class="gx-grid">${g.map(x => gifTile(x)).join('')}</div></div>`; }).join('') : (favs.length || S.cat === FAVCAT ? '' : '<div class="empty">Aucun GIF ne correspond.</div>')}</div>`;
+}
+$('#grid').addEventListener('click', async e => {
+  if (S.view !== 'gifs') return;
+  const st = e.target.closest('[data-gfav]'); if (st) return toggleGifFav(st.dataset.gfav);
+  if (e.target.closest('#gx-pick')) return $('#gif-file').click();
+  const del = e.target.closest('[data-delgx]');
+  if (del) { const x = GX.list.find(g => g.id === del.dataset.delgx); if (!confirm(`Supprimer « ${x.name} » de tes GIF ?`)) return; const r = await api('/api/gifs/' + x.id, { method: 'DELETE' }); if (r.error) return toast('Oups : ' + esc(r.error)); await loadGifs(); renderCats(); render(); }
+});
+async function uploadGifs(files) {
+  let ok = 0;
+  for (const f of files) {
+    if (!/\.gif$/i.test(f.name)) { toast(`« ${esc(f.name)} » n'est pas un GIF`); continue; }
+    toast(`Ajout de « ${esc(f.name)} »…`, 2000);
+    const d = await fetch('/api/gifs?name=' + encodeURIComponent(f.name), { method: 'POST', body: f }).then(r => r.json()).catch(err => ({ error: err.message }));
+    if (d.error) toast('Oups : ' + esc(d.error)); else ok++;
+  }
+  await loadGifs();
+  if (S.view === 'gifs' && $('#player').hidden) { renderCats(); render(); }
+  if (!$('#gifpk').hidden) { GX.cat = ok ? 'Mes GIF' : GX.cat; renderGifPick(); }
+  if (ok) toast(`✓ ${ok} GIF ajouté${ok > 1 ? 's' : ''} dans « Mes GIF »`);
+}
+$('#gif-file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) uploadGifs(f); };
+['dragover', 'drop'].forEach(t => window.addEventListener(t, e => {
+  const on = (S.view === 'gifs' && $('#player').hidden) || !$('#gifpk').hidden;
+  if (!on || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault(); document.querySelector('#gx-drop')?.classList.toggle('over', t === 'dragover');
+  if (t === 'drop' && e.dataTransfer.files.length) uploadGifs([...e.dataTransfer.files]);
+}));
+
+// fenêtre de choix d'un GIF : pour la demande ouverte (au moment affiché) ou pour un rush du montage
+function openGifPick(target) {
+  GX.target = target;
+  if (target.kind === 'ask') { GX.at = V.currentTime; V.pause(); setPinning(false); }
+  if (GX.first !== false) { GX.first = false; if (nGifFav()) GX.cat = FAVCAT; }
+  $('#gx-head').textContent = target.kind === 'ask' ? `Ajouter un GIF à ${tc(GX.at)}` : `GIF pour le rush ${target.i + 1}`;
+  $('#gifpk').hidden = false; renderGifPick(); setTimeout(() => $('#gx-q').focus(), 30);
+}
+function renderGifPick() {
+  $('#gx-cats').innerHTML = `<button type="button" data-gc="" class="${!GX.cat ? 'on' : ''}">Tout</button><button type="button" data-gc="${FAVCAT}" class="fav-cat ${GX.cat === FAVCAT ? 'on' : ''}">${FAVCAT} (${nGifFav()})</button>` + gifCats().map(c => `<button type="button" data-gc="${esc(c)}" class="${GX.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('');
+  const l = gifFilter(GX.cat, GX.q);
+  if (!GX.cat) l.sort((a, b) => b.fav - a.fav);
+  $('#gx-body').innerHTML = l.length ? `<div class="gx-grid">${l.map(x => gifTile(x, true)).join('')}</div>` : `<div class="empty">${GX.cat === FAVCAT && !GX.q ? 'Pas encore de favoris : clique sur ☆ sous un GIF pour le garder ici.' : 'Aucun GIF ne correspond.'}</div>`;
+  $('#gx-body').scrollTop = 0;
+}
+function closeGifPick() { $('#gifpk').hidden = true; $('#gx-body').innerHTML = ''; }
+$('#b-gif').onclick = () => openGifPick({ kind: 'ask' });
+$('#gx-close').onclick = closeGifPick;
+$('#gx-imp').onclick = () => $('#gif-file').click();
+$('#gifpk').addEventListener('mousedown', e => { if (e.target.id === 'gifpk') closeGifPick(); });
+$('#gx-q').addEventListener('input', e => { GX.q = e.target.value; renderGifPick(); });
+$('#gx-cats').addEventListener('click', e => { const b = e.target.closest('[data-gc]'); if (b) { GX.cat = b.dataset.gc || null; renderGifPick(); } });
+$('#gx-body').addEventListener('click', e => {
+  const st = e.target.closest('[data-gfav]'); if (st) return toggleGifFav(st.dataset.gfav);
+  const tile = e.target.closest('[data-gplace]') || (e.detail === 2 && e.target.closest('.gx'));
+  if (!tile) return;
+  const x = GX.list.find(g => g.id === (tile.dataset.gplace || tile.dataset.gx)); if (!x) return;
+  const g = { id: x.id, name: x.name, cat: x.cat, dur: 2, pos: 'centre', size: 40, note: '' };
+  const tg = GX.target; closeGifPick();
+  if (tg.kind === 'ask') {
+    P.gifs.push({ ...g, t: GX.at }); P.gifs.sort((a, b) => a.t - b.t); renderGifs();
+    toast(`✓ « ${esc(x.name)} » placé à ${tc(GX.at)} — lance la lecture pour le voir sur la vidéo`);
+  } else {
+    const r = M.rushes[tg.i]; if (!r) return;
+    (r.gifs ||= []).push({ ...g, when: 'début' }); saveM(); renderSlots();
+    toast(`✓ « ${esc(x.name)} » ajouté au rush ${tg.i + 1}`);
+  }
+});
+
+// GIF placés dans la demande (aperçu en direct par-dessus la vidéo)
+const posSel = (v, attrs) => `<select class="gi-sel" ${attrs} title="Position sur l'image">${GIF_POS.map(p => `<option${p === v ? ' selected' : ''}>${p}</option>`).join('')}</select>`;
+function renderGifs() {
+  $('#gif-list').innerHTML = P.gifs.map((x, i) => `<div class="sfx-item gif-item">
+    ${gifImg(x.id, 'gi-th')}
+    <div class="sfx-m"><b>${esc(x.name)}</b>
+      <div class="sfx-r"><button type="button" class="mini tsg" data-ggo="${i}" title="Aller à ce moment">⏱ ${tc(x.t)}</button><button type="button" class="mini" data-ghere="${i}" title="Faire commencer le GIF au moment affiché dans la vidéo">Caler ici</button>${RE.mode === 'rush' && rushAt(x.t) ? `<span class="sfx-rush">rush ${rushAt(x.t)}</span>` : ''}</div>
+      <div class="gi-row"><label>Durée <input type="number" min="0.5" max="30" step="0.5" value="${x.dur}" data-gdur="${i}"> s</label>${posSel(x.pos, `data-gpos="${i}"`)}</div>
+      <label class="sfx-vol">Taille <input type="range" min="10" max="100" step="5" value="${x.size}" data-gsize="${i}"><em>${x.size} %</em></label>
+      <input class="sfx-note" data-gnote="${i}" placeholder="Précision (optionnel)" value="${esc(x.note)}"></div>
+    <button type="button" class="x" data-grm="${i}" title="Retirer">✕</button></div>`).join('');
+  const d = V.duration || S.ver?.dur || 1;
+  $('#gifmarks').innerHTML = P.gifs.map(x => `<i style="left:${100 * x.t / d}%;width:${100 * x.dur / d}%" title="${esc(x.name)} · ${tc(x.t)}"></i>`).join('');
+  gifLabel(); gifOverlay(true);
+}
+const gifLabel = () => { $('#b-gif-l').textContent = `${P.gifs.length ? 'Ajouter un autre GIF' : 'Ajouter un GIF'} à ${tc(V.currentTime)}`; };
+$('#gif-list').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +(b.dataset.ggo ?? b.dataset.ghere ?? b.dataset.grm), x = P.gifs[i]; if (!x) return;
+  if (b.dataset.ggo != null) { V.pause(); V.currentTime = x.t; }
+  if (b.dataset.ghere != null) { x.t = V.currentTime; P.gifs.sort((a, c) => a.t - c.t); renderGifs(); }
+  if (b.dataset.grm != null) { P.gifs.splice(i, 1); renderGifs(); }
+});
+['input', 'change'].forEach(ev => $('#gif-list').addEventListener(ev, e => {
+  const t = e.target, d = t.dataset;
+  if (d.gsize != null) { P.gifs[+d.gsize].size = +t.value; t.nextElementSibling.textContent = t.value + ' %'; }
+  if (d.gdur != null && +t.value > 0) P.gifs[+d.gdur].dur = Math.min(30, Math.max(0.5, +t.value));
+  if (d.gpos != null) P.gifs[+d.gpos].pos = t.value;
+  if (d.gnote != null) P.gifs[+d.gnote].note = t.value;
+  if (ev === 'change' && d.gdur != null) renderGifs(); else gifOverlay(true);
+}));
+// place le GIF comme il sera dans la vidéo : position (haut/centre/bas × gauche/centre/droite) et largeur en % de l'image
+function gifStyle(x) {
+  const v = x.pos.startsWith('haut') ? 'top:5%' : x.pos.startsWith('bas') ? 'bottom:7%' : 'top:50%';
+  const h = x.pos.endsWith('gauche') ? 'left:4%' : x.pos.endsWith('droite') ? 'right:4%' : 'left:50%';
+  const tx = h === 'left:50%' ? '-50%' : '0', ty = v === 'top:50%' ? '-50%' : '0';
+  return `width:${x.size}%;${v};${h};transform:translate(${tx},${ty})`;
+}
+function gifOverlay(force) {
+  const box = $('#gif-ov'); if (!box) return;
+  const t = V.currentTime, on = S.item ? P.gifs.filter(x => t >= x.t && t < x.t + x.dur) : [];
+  const key = on.map(x => x.id + x.pos + x.size).join('|');
+  if (!force && box.dataset.k === key) return; box.dataset.k = key;
+  const old = new Map([...box.children].map(img => [img.dataset.id, img]));
+  box.replaceChildren(...on.map(x => { const img = old.get(x.id) || Object.assign(document.createElement('img'), { src: '/gif/' + x.id, alt: '' }); img.dataset.id = x.id; img.style.cssText = gifStyle(x); return img; }));
+}
+V.addEventListener('timeupdate', () => { if (S.item) { gifLabel(); gifOverlay(); } });
+V.addEventListener('seeked', () => gifOverlay());
+(function gifLoop() { if (S.item && P.gifs.length && !V.paused) gifOverlay(); requestAnimationFrame(gifLoop); })();
+
+// GIF d'un rush dans « Monter une vidéo »
+function mtGifs(x, i) {
+  return `<div class="mt-gifs">${(x.gifs || []).map((g, j) => `<div class="mt-gif">${gifImg(g.id, 'gi-th')}<div class="mt-gm"><b>${esc(g.name)}</b>
+      <div class="gi-row"><select class="gi-sel" data-mg="${i}" data-j="${j}" data-k="when" title="Quand">${GIF_WHEN.map(([v, l]) => `<option value="${v}"${v === g.when ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      ${g.when === 'tout' ? '' : `<label><input type="number" min="0.5" max="30" step="0.5" value="${g.dur}" data-mg="${i}" data-j="${j}" data-k="dur"> s</label>`}</div>
+      <div class="gi-row">${posSel(g.pos, `data-mg="${i}" data-j="${j}" data-k="pos"`)}<label class="gi-size"><input type="range" min="10" max="100" step="5" value="${g.size}" data-mg="${i}" data-j="${j}" data-k="size"><em>${g.size} %</em></label></div></div>
+    <button type="button" class="x" data-mgrm="${i}" data-j="${j}" title="Retirer ce GIF">✕</button></div>`).join('')}
+    <button type="button" class="mini mt-addgif" data-mgadd="${i}">+ GIF</button></div>`;
+}
+$('#grid').addEventListener('click', e => {
+  if (S.view !== 'montage') return;
+  const a = e.target.closest('[data-mgadd]'); if (a) return openGifPick({ kind: 'rush', i: +a.dataset.mgadd });
+  const r = e.target.closest('[data-mgrm]'); if (r) { M.rushes[+r.dataset.mgrm]?.gifs?.splice(+r.dataset.j, 1); saveM(); renderSlots(); }
+});
+['input', 'change'].forEach(ev => $('#grid').addEventListener(ev, e => {
+  const t = e.target, d = t.dataset; if (S.view !== 'montage' || d.mg == null) return;
+  const g = M.rushes[+d.mg]?.gifs?.[+d.j]; if (!g) return;
+  if (d.k === 'size') { g.size = +t.value; t.nextElementSibling.textContent = t.value + ' %'; }
+  else if (d.k === 'dur') { if (+t.value > 0) g.dur = Math.min(30, Math.max(0.5, +t.value)); }
+  else g[d.k] = t.value;
+  saveM(); if (ev === 'change' && d.k === 'when') renderSlots();
+}));

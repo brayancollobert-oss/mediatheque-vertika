@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -331,9 +332,18 @@ function promptText(d) {
       if (x.note) L.push(`     Précision : ${x.note}`);
     });
   }
+  if (d.gifs?.length) {
+    L.push('');
+    L.push('GIF à incruster par-dessus la vidéo (bibliothèque de GIF de la médiathèque ; en boucle pendant la durée indiquée, transparence gardée ; méthode : SKILL de la tâche « mediatheque-demandes ») :');
+    d.gifs.forEach((x, i) => {
+      L.push(`  ${i + 1}. de ${tc(x.t)} à ${tc(x.t + x.dur)} (${x.dur.toFixed(1).replace('.', ',')} s) — ${gifLine(x)}${x.rush ? ` — sur le rush ${x.rush}` : ''}`);
+      L.push(`     Fichier : ${x.path}`);
+      if (x.note) L.push(`     Précision : ${x.note}`);
+    });
+  }
   L.push('');
   L.push(d.kind === 'motion' ? (d.rushChanges?.length ? 'Sur toute la vidéo :' : 'Ce que je veux changer :') : 'Ma note :');
-  L.push(d.text || (d.rushChanges?.length || d.sfx?.length ? '(rien de plus)' : '(rien écrit)'));
+  L.push(d.text || (d.rushChanges?.length || d.sfx?.length || d.gifs?.length ? '(rien de plus)' : '(rien écrit)'));
   L.push('');
   if (d.image) L.push(`Capture annotée : ${d.image}`);
   L.push(`Demande enregistrée : ${d.mdFile}`);
@@ -376,6 +386,57 @@ async function sfxList() {
   return SFXL = out;
 }
 const sfxById = async id => SFXL.find(x => x.id === id) || (await sfxList()).find(x => x.id === id);
+// ------------------------------------------------------------------ bibliothèque de GIF (dossier gifs\<catégorie>\<nom>.gif)
+// les aperçus légers (cache\gif) sont faits à la demande, UN PAR UN, en priorité basse, avec une pause entre chaque
+const GIFS = path.join(APP, 'gifs');
+const GIF_MINE = 'Mes GIF';
+const GIF_FAV = path.join(GIFS, 'favoris.json');
+const GIF_PREV = path.join(CACHE, 'gif'); fs.mkdirSync(GIF_PREV, { recursive: true });
+const GIF_POS = ['haut gauche', 'haut centre', 'haut droite', 'centre gauche', 'centre', 'centre droite', 'bas gauche', 'bas centre', 'bas droite'];
+let GIFL = [];
+const loadGifFav = () => { try { return new Set(JSON.parse(fs.readFileSync(GIF_FAV, 'utf8'))); } catch { return new Set(); } };
+function gifDims(file) {
+  try { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(10); fs.readSync(fd, b, 0, 10, 0); fs.closeSync(fd); return b.toString('latin1', 0, 3) === 'GIF' ? [b.readUInt16LE(6), b.readUInt16LE(8)] : null; } catch { return null; }
+}
+function gifList() {
+  const fav = loadGifFav(), out = [];
+  let cats = []; try { cats = fs.readdirSync(GIFS, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch {}
+  for (const c of cats) for (const n of fs.readdirSync(path.join(GIFS, c))) {
+    if (!/\.gif$/i.test(n)) continue;
+    const file = path.join(GIFS, c, n), st = fs.statSync(file), id = sha('gif:' + c + '/' + n), [w, h] = gifDims(file) || [0, 0];
+    out.push({ id, name: n.replace(/\.[^.]+$/, ''), cat: c, w, h, size: st.size, mine: c === GIF_MINE, fav: fav.has(id), path: file, added: st.mtimeMs, v: Math.round(st.mtimeMs) % 1e6 });
+  }
+  return GIFL = out;
+}
+const gifById = id => GIFL.find(x => x.id === id) || gifList().find(x => x.id === id);
+const gifJobs = new Map(); let gifChain = Promise.resolve();
+function runLow(cmd, args) {
+  return new Promise(res => {
+    const p = spawn(cmd, args, { windowsHide: true });
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_LOW); } catch {}
+    p.on('close', code => res(code)); p.on('error', () => res(-1));
+  });
+}
+const gifPrevOut = g => path.join(GIF_PREV, `${g.id}-${g.v}.gif`);
+const gifFailed = new Set();
+function gifPreview(g) {
+  const out = gifPrevOut(g);
+  if (fs.existsSync(out)) return Promise.resolve(out);
+  if (gifJobs.has(out)) return gifJobs.get(out);
+  const job = gifChain = gifChain.then(async () => {
+    if (fs.existsSync(out)) return out;
+    const tmp = out.replace(/\.gif$/, '.tmp.gif');
+    await runLow('ffmpeg', ['-v', 'error', '-y', '-threads', '1', '-filter_threads', '1', '-t', '6', '-i', g.path,
+      '-vf', 'fps=10,scale=200:200:force_original_aspect_ratio=decrease:flags=bilinear,split[a][b];[a]palettegen=max_colors=96:reserve_transparent=1[p];[b][p]paletteuse=dither=bayer:bayer_scale=3', tmp]);
+    try { if (fs.statSync(tmp).size) fs.renameSync(tmp, out); } catch {}
+    await new Promise(r => setTimeout(r, 350)); // laisse respirer le PC entre deux aperçus
+    if (!fs.existsSync(out)) { gifFailed.add(out); return null; }
+    return out;
+  }).catch(() => null).finally(() => gifJobs.delete(out));
+  gifJobs.set(out, job); return job;
+}
+const gifPlace = x => ({ pos: GIF_POS.includes(x.pos) ? x.pos : 'centre', size: Math.min(100, Math.max(10, Math.round(+x.size || 40))), note: (x.note || '').trim().slice(0, 500) });
+const gifLine = x => `${x.name} (${x.cat}) — position ${x.pos}, largeur ${x.size} % de l'image`;
 const STYLE_MONTAGE = path.join(APP, 'references', 'STYLE-MONTAGE.md');
 function montagePrompt(d) {
   const L = ['Nouveau montage à faire (Médiathèque Vertika : « Monter une vidéo »)', ''];
@@ -397,6 +458,10 @@ function montagePrompt(d) {
     L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : tout le clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s)`}`);
     L.push(`     ${d.audio ? 'Passage de l\'audio sur ce plan' : 'Voix off sur ce plan'} : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : (d.audio ? '(pas précisé : répartis l\'audio au mieux)' : '(pas de voix sur ce plan)')}`);
     L.push(`     Consigne pour ce plan : ${x.consigne || '(aucune)'}`);
+    (x.gifs || []).forEach(g => {
+      L.push(`     GIF à incruster sur ce plan : ${gifLine(g)}, ${{ tout: 'pendant tout le plan', début: 'au début du plan', milieu: 'au milieu du plan', fin: 'à la fin du plan' }[g.when]} (≈ ${g.dur.toFixed(1).replace('.', ',')} s)${g.note ? ' — ' + g.note : ''}`);
+      L.push(`        Fichier : ${g.path}`);
+    });
   });
   L.push('');
   L.push(d.audio ? 'Texte de l\'audio, plan par plan (pour caler les coupes et écrire les sous-titres) :' : 'Voix off complète (les bouts de chaque plan, dans l\'ordre) :');
@@ -417,7 +482,7 @@ function nextReelDir(title) {
 
 // ---------------------------------------------------------------- HTTP
 let lastPing = Date.now();
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.gif': 'image/gif', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac' };
 const json = (res, obj, code = 200) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const body = req => new Promise(r => { let b = ''; req.on('data', d => b += d); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
 function sendFile(req, res, file, cache = 'no-cache') {
@@ -537,6 +602,9 @@ const server = http.createServer(async (req, res) => {
         for (const x of b.sfx) { const s = await sfxById(x.id); if (s) d.sfx.push({ id: s.id, name: s.name, cat: s.cat, path: s.path, t: Math.max(0, +x.t || 0), vol: Math.min(2, Math.max(0.05, +x.vol || 1)), note: (x.note || '').trim(), rush: +x.rush || null }); }
         d.sfx.sort((a, b2) => a.t - b2.t);
       }
+      if (Array.isArray(b.gifs) && b.gifs.length) {
+        d.gifs = b.gifs.map(x => { const g = gifById(x.id); return g && { id: g.id, name: g.name, cat: g.cat, path: g.path, t: Math.max(0, +x.t || 0), dur: Math.min(30, Math.max(0.3, +x.dur || 2)), ...gifPlace(x), rush: +x.rush || null }; }).filter(Boolean).sort((a, b2) => a.t - b2.t);
+      }
       d.prompt = promptText(d);
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
       const list = loadDem(); list.unshift(d); saveDem(list);
@@ -579,6 +647,38 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(DIRS + '.tmp', JSON.stringify({ folders }, null, 1)); fs.renameSync(DIRS + '.tmp', DIRS);
       return json(res, { folders });
     }
+    if (p === '/api/gifs' && req.method === 'GET') return json(res, gifList());
+    if ((m = p.match(/^\/gif\/(\w+)$/))) { const g = gifById(m[1]); return g ? sendFile(req, res, g.path, 'max-age=3600') : (res.writeHead(404), res.end()); }
+    if ((m = p.match(/^\/gif\/(\w+)\/apercu$/))) {
+      const g = gifById(m[1]); if (!g) { res.writeHead(404); return res.end(); }
+      // aperçu prêt → envoyé ; sinon on le met dans la file et on répond tout de suite (l'image réessaie), pour ne jamais bloquer les connexions du navigateur
+      const out = gifPrevOut(g);
+      if (fs.existsSync(out)) return sendFile(req, res, out, 'max-age=86400');
+      if (gifFailed.has(out)) return sendFile(req, res, g.path, 'max-age=3600');
+      gifPreview(g); res.writeHead(503, { 'retry-after': '2', 'cache-control': 'no-store' }); return res.end();
+    }
+    if (p === '/api/gifs' && req.method === 'POST') {
+      const raw = (u.searchParams.get('name') || 'gif').slice(0, 120);
+      if (!/\.gif$/i.test(raw)) return json(res, { error: 'seuls les fichiers .gif sont acceptés' }, 400);
+      const dir = path.join(GIFS, GIF_MINE); fs.mkdirSync(dir, { recursive: true });
+      const base = path.basename(raw, path.extname(raw)).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim() || 'gif';
+      let file = path.join(dir, base + '.gif'); for (let k = 2; fs.existsSync(file); k++) file = path.join(dir, `${base} (${k}).gif`);
+      let size = 0, tooBig = false;
+      await new Promise((ok, ko) => { const w = fs.createWriteStream(file); req.on('data', d => { size += d.length; if (size > 60e6 && !tooBig) { tooBig = true; req.unpipe(w); w.end(); } }); req.pipe(w); w.on('finish', ok); w.on('error', ko); });
+      if (tooBig) { fs.rmSync(file, { force: true }); return json(res, { error: 'GIF trop lourd (60 Mo max)' }, 400); }
+      if (!gifDims(file)) { fs.rmSync(file, { force: true }); return json(res, { error: 'ce fichier n\'est pas un vrai GIF' }, 400); }
+      return json(res, gifList().find(x => x.path === file));
+    }
+    if ((m = p.match(/^\/api\/gifs\/(\w+)\/fav$/)) && req.method === 'POST') {
+      const b = await body(req); const fav = loadGifFav();
+      if (b.fav) fav.add(m[1]); else fav.delete(m[1]);
+      fs.mkdirSync(GIFS, { recursive: true }); fs.writeFileSync(GIF_FAV, JSON.stringify([...fav], null, 1));
+      GIFL.forEach(x => { if (x.id === m[1]) x.fav = !!b.fav; }); return json(res, { ok: true, fav: !!b.fav });
+    }
+    if ((m = p.match(/^\/api\/gifs\/(\w+)$/)) && req.method === 'DELETE') {
+      const g = gifById(m[1]); if (!g || !g.mine) return json(res, { error: 'seuls tes propres GIF peuvent être supprimés' }, 400);
+      fs.rmSync(g.path, { force: true }); gifList(); return json(res, { ok: true });
+    }
     if (p === '/api/sfx' && req.method === 'GET') return json(res, await sfxList());
     if ((m = p.match(/^\/sfx\/(\w+)$/))) { const s = await sfxById(m[1]); return s ? sendFile(req, res, s.path, 'max-age=3600') : (res.writeHead(404), res.end()); }
     if (p === '/api/sfx' && req.method === 'POST') {
@@ -620,7 +720,8 @@ const server = http.createServer(async (req, res) => {
     if ((m = p.match(/^\/audio\/(.+)$/))) { const f = audioFile(m[1]); return f ? sendFile(req, res, f) : (res.writeHead(404), res.end()); }
     if (p === '/api/montage' && req.method === 'POST') {
       const b = await body(req);
-      const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, script: (x.script || '').trim(), consigne: (x.consigne || x.note || '').trim() }));
+      const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, script: (x.script || '').trim(), consigne: (x.consigne || x.note || '').trim(),
+        gifs: (Array.isArray(x.gifs) ? x.gifs : []).map(y => { const g = gifById(y.id); return g && { id: g.id, name: g.name, cat: g.cat, path: g.path, when: ['début', 'milieu', 'fin', 'tout'].includes(y.when) ? y.when : 'début', dur: Math.min(30, Math.max(0.3, +y.dur || 2)), ...gifPlace(y) }; }).filter(Boolean) }));
       if (!rushes.length) return json(res, { error: 'aucun rush trouvé dans la médiathèque' }, 400);
       b.script = rushes.map(x => x.script).filter(Boolean).join('\n');
       const aSrc = b.audio && audioFile(b.audio.id);
