@@ -32,7 +32,7 @@ const openReqs = it => S.reqs.filter(r => r.itemId === it.id && r.status !== 'fa
 function renderCats() {
   const box = $('#cats');
   if (S.view === 'requests' || S.view === 'montage') { box.innerHTML = ''; return; }
-  if (S.view === 'sfx') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${FX.list.length}</span></button>` + sfxCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${FX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
+  if (S.view === 'sfx') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${FX.list.length}</span></button><button data-cat="${FAVCAT}" class="fav-cat ${S.cat === FAVCAT ? 'on' : ''}">${FAVCAT} <span>${nFav()}</span></button>` + sfxCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${FX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
   box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${items().length}</span></button>` +
     cats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${items().filter(i => i.category === c).length}</span></button>`).join('');
 }
@@ -703,7 +703,17 @@ const PLAY_I = '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>', STO
 async function loadSfx() { const l = await api('/api/sfx'); const o = c => (SFX_ORDER.indexOf(c) + 1) || 99; FX.list = l.sort((a, b) => o(a.cat) - o(b.cat) || a.cat.localeCompare(b.cat, 'fr') || a.name.localeCompare(b.name, 'fr')); $('#n-sfx').textContent = FX.list.length || ''; }
 const sfxCats = () => [...new Set(FX.list.map(x => x.cat))].sort((a, b) => ((SFX_ORDER.indexOf(a) + 1) || 99) - ((SFX_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b, 'fr'));
 const nrm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-const sfxFilter = (cat, q) => FX.list.filter(x => (!cat || x.cat === cat) && (!q || nrm(x.name + ' ' + x.cat).includes(nrm(q))));
+const FAVCAT = '★ Favoris';
+const sfxFilter = (cat, q) => FX.list.filter(x => (!cat || (cat === FAVCAT ? x.fav : x.cat === cat)) && (!q || nrm(x.name + ' ' + x.cat).includes(nrm(q))));
+const nFav = () => FX.list.filter(x => x.fav).length;
+async function toggleFav(id) {
+  const x = FX.list.find(s => s.id === id); if (!x) return;
+  const r = await api(`/api/sfx/${id}/fav`, { method: 'POST', body: { fav: !x.fav } }); if (r.error) return toast('Oups : ' + esc(r.error));
+  x.fav = r.fav;
+  toast(x.fav ? `★ « ${esc(x.name)} » ajouté aux favoris` : `« ${esc(x.name)} » retiré des favoris`, 2200);
+  if (S.view === 'sfx' && $('#player').hidden) { renderCats(); render(); }
+  if (!$('#sfxpk').hidden) renderSfxPick();
+}
 function playSfx(id, vol = 1) {
   const a = FX.audio;
   if (FX.playing === id && !a.paused) { a.pause(); FX.playing = null; return markPlaying(); }
@@ -711,21 +721,25 @@ function playSfx(id, vol = 1) {
 }
 FX.audio.addEventListener('ended', () => { FX.playing = null; markPlaying(); });
 function markPlaying() { document.querySelectorAll('[data-play]').forEach(b => { const on = b.dataset.play === FX.playing; b.classList.toggle('on', on); b.innerHTML = on ? STOP_I : PLAY_I; }); }
-const sfxTile = (x, pick) => `<div class="fx" data-fx="${x.id}"><button type="button" class="fx-play" data-play="${x.id}" title="Écouter">${PLAY_I}</button>
+const sfxTile = (x, pick) => `<div class="fx${x.fav ? ' isfav' : ''}" data-fx="${x.id}"><button type="button" class="fx-play" data-play="${x.id}" title="Écouter">${PLAY_I}</button>
   <div class="fx-i"><b>${esc(x.name)}</b><span>${esc(x.cat)} · ${secs(x.dur)}</span></div>
+  <button type="button" class="fx-star${x.fav ? ' on' : ''}" data-fav="${x.id}" title="${x.fav ? 'Retirer des favoris' : 'Mettre en favori'}">${x.fav ? '★' : '☆'}</button>
   ${pick ? `<button type="button" class="mini fx-add" data-place="${x.id}">Placer</button>` : x.mine ? `<button type="button" class="fx-del" data-delfx="${x.id}" title="Supprimer ce son">✕</button>` : ''}</div>`;
 
 // onglet Bruitages
 function renderSfxLib() {
-  const l = sfxFilter(S.cat, S.q), cs = sfxCats().filter(c => l.some(x => x.cat === c));
+  const l = sfxFilter(S.cat, S.q), cs = S.cat === FAVCAT ? [] : sfxCats().filter(c => l.some(x => x.cat === c));
+  const favs = S.cat ? (S.cat === FAVCAT ? l : []) : l.filter(x => x.fav);
   $('#grid').innerHTML = `<div class="fxlib">
     <div class="adrop fx-drop" id="fx-drop"><svg viewBox="0 0 24 24"><path d="M12 3v11M8 10l4 4 4-4M5 17v3h14v-3"/></svg><div><b>Ajoute tes propres sons</b><span>Glisse des fichiers ici (mp3, wav, m4a…) : ils vont dans « Mes sons ».</span></div><button class="ghost" id="fx-pick">Choisir des fichiers…</button></div>
     <p class="hint">Clique sur ▶ pour écouter. Pour mettre un son dans une vidéo : ouvre-la, place-toi au bon moment et clique sur « Ajouter un bruitage » dans la demande de changement.</p>
-    ${cs.length ? cs.map(c => { const g = l.filter(x => x.cat === c); return `<div class="group"><h2>${esc(c)} <span>${g.length}</span></h2><div class="fx-grid">${g.map(x => sfxTile(x)).join('')}</div></div>`; }).join('') : '<div class="empty">Aucun son ne correspond.</div>'}</div>`;
+    ${favs.length ? `<div class="group"><h2 class="fav-h">${FAVCAT} <span>${favs.length}</span></h2><div class="fx-grid">${favs.map(x => sfxTile(x)).join('')}</div></div>` : S.cat === FAVCAT ? '<div class="empty">Pas encore de favoris : clique sur ☆ à côté d\'un son pour le garder ici.</div>' : ''}
+    ${cs.length ? cs.map(c => { const g = l.filter(x => x.cat === c); return `<div class="group"><h2>${esc(c)} <span>${g.length}</span></h2><div class="fx-grid">${g.map(x => sfxTile(x)).join('')}</div></div>`; }).join('') : (favs.length || S.cat === FAVCAT ? '' : '<div class="empty">Aucun son ne correspond.</div>')}</div>`;
   markPlaying();
 }
 $('#grid').addEventListener('click', async e => {
   if (S.view !== 'sfx') return;
+  const st = e.target.closest('[data-fav]'); if (st) return toggleFav(st.dataset.fav);
   const pl = e.target.closest('[data-play]'); if (pl) return playSfx(pl.dataset.play);
   if (e.target.closest('#fx-pick')) return $('#fx-file').click();
   const del = e.target.closest('[data-delfx]');
@@ -756,13 +770,15 @@ $('#fx-file').onchange = e => { const f = [...e.target.files]; e.target.value = 
 const rushAt = t => ((S.item?.montage?.plans || {})[S.ver?.id] || []).find(x => t >= x.start && t < x.end)?.rush || null;
 function openSfxPick() {
   FX.at = V.currentTime; V.pause(); setPinning(false);
+  if (FX.cat === undefined || FX.first !== false) { FX.first = false; if (nFav()) FX.cat = FAVCAT; } // à la première ouverture : les favoris d'abord
   $('#fx-head').textContent = `Ajouter un bruitage à ${tc(FX.at)}`;
   $('#sfxpk').hidden = false; renderSfxPick(); setTimeout(() => $('#fx-q').focus(), 30);
 }
 function renderSfxPick() {
-  $('#fx-cats').innerHTML = `<button type="button" data-fc="" class="${!FX.cat ? 'on' : ''}">Tout</button>` + sfxCats().map(c => `<button type="button" data-fc="${esc(c)}" class="${FX.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('');
+  $('#fx-cats').innerHTML = `<button type="button" data-fc="" class="${!FX.cat ? 'on' : ''}">Tout</button><button type="button" data-fc="${FAVCAT}" class="fav-cat ${FX.cat === FAVCAT ? 'on' : ''}">${FAVCAT} (${nFav()})</button>` + sfxCats().map(c => `<button type="button" data-fc="${esc(c)}" class="${FX.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('');
   const l = sfxFilter(FX.cat, FX.q);
-  $('#fx-body').innerHTML = l.length ? `<div class="fx-grid">${l.map(x => sfxTile(x, true)).join('')}</div>` : '<div class="empty">Aucun son ne correspond.</div>';
+  if (!FX.cat) l.sort((a, b) => b.fav - a.fav); // favoris en premier
+  $('#fx-body').innerHTML = l.length ? `<div class="fx-grid">${l.map(x => sfxTile(x, true)).join('')}</div>` : `<div class="empty">${FX.cat === FAVCAT && !FX.q ? 'Pas encore de favoris : clique sur ☆ à côté d\'un son pour le garder ici.' : 'Aucun son ne correspond.'}</div>`;
   markPlaying();
 }
 function closeSfxPick() { FX.audio.pause(); FX.playing = null; $('#sfxpk').hidden = true; }
@@ -773,6 +789,7 @@ $('#sfxpk').addEventListener('mousedown', e => { if (e.target.id === 'sfxpk') cl
 $('#fx-q').addEventListener('input', e => { FX.q = e.target.value; renderSfxPick(); });
 $('#fx-cats').addEventListener('click', e => { const b = e.target.closest('[data-fc]'); if (b) { FX.cat = b.dataset.fc || null; renderSfxPick(); } });
 $('#fx-body').addEventListener('click', e => {
+  const st = e.target.closest('[data-fav]'); if (st) return toggleFav(st.dataset.fav);
   const pl = e.target.closest('[data-play]'); if (pl) return playSfx(pl.dataset.play);
   const tile = e.target.closest('[data-place]') || (e.detail === 2 && e.target.closest('.fx'));
   if (!tile) return;

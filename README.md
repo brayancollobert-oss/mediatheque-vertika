@@ -6,7 +6,7 @@ Petite application de bureau (Windows) qui rassemble au même endroit toutes les
 
 Sur une vidéo sortie d'un montage, la demande de changement a un mode **Rush par rush** : chaque rush est listé avec ses passages dans la vidéo (clic pour y aller), une case pour le changement voulu et un bouton pour le remplacer par un autre clip.
 
-L'onglet **Bruitages** contient une bibliothèque de 47 bruitages (transitions, impacts, pops, sons d'appli, montées, effets, escalade), générés par `outils/generer-bruitages.py` et libres de droits. On peut y ajouter ses propres sons (dossier `bruitages/Mes sons`, non publié). Dans une demande de changement, « Ajouter un bruitage » place un son au moment affiché, avec volume et précision ; les sons placés se déclenchent pendant la lecture pour les pré-écouter.
+L'onglet **Bruitages** contient une bibliothèque de 116 bruitages (transitions, impacts, pops, sons d'appli, montées, effets, escalade), générés par `outils/generer-bruitages.py` et libres de droits. On peut y ajouter ses propres sons (dossier `bruitages/Mes sons`, non publié). Une étoile met un son en favori : les favoris ont leur catégorie et passent en premier quand on choisit un son. Dans une demande de changement, « Ajouter un bruitage » place un son au moment affiché, avec volume et précision ; les sons placés se déclenchent pendant la lecture pour les pré-écouter.
 
 ## Ce qu'il faut
 

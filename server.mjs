@@ -355,15 +355,17 @@ const SFX = path.join(APP, 'bruitages');
 const SFX_MINE = 'Mes sons';
 const SFX_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i;
 const sfxDurs = new Map(); let SFXL = [];
+const SFX_FAV = path.join(SFX, 'favoris.json');
+const loadFav = () => { try { return new Set(JSON.parse(fs.readFileSync(SFX_FAV, 'utf8'))); } catch { return new Set(); } };
 async function sfxList() {
   const files = [];
   let cats = []; try { cats = fs.readdirSync(SFX, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch {}
   for (const c of cats) for (const n of fs.readdirSync(path.join(SFX, c))) if (SFX_EXT.test(n)) files.push([c, n]);
-  const out = [];
+  const out = [], fav = loadFav();
   for (let i = 0; i < files.length; i += 8) out.push(...await Promise.all(files.slice(i, i + 8).map(async ([c, n]) => {
     const file = path.join(SFX, c, n); const st = fs.statSync(file); const k = file + '|' + st.mtimeMs;
     if (!sfxDurs.has(k)) sfxDurs.set(k, await audioDur(file));
-    return { id: sha('sfx:' + c + '/' + n), name: n.replace(/\.[^.]+$/, ''), cat: c, dur: sfxDurs.get(k), mine: c === SFX_MINE, path: file, added: st.mtimeMs };
+    return { id: sha('sfx:' + c + '/' + n), name: n.replace(/\.[^.]+$/, ''), cat: c, dur: sfxDurs.get(k), mine: c === SFX_MINE, fav: fav.has(sha('sfx:' + c + '/' + n)), path: file, added: st.mtimeMs };
   })));
   return SFXL = out;
 }
@@ -548,6 +550,12 @@ const server = http.createServer(async (req, res) => {
       if (tooBig) { fs.rmSync(file, { force: true }); return json(res, { error: 'son trop lourd (50 Mo max)' }, 400); }
       if (!(await audioDur(file))) { fs.rmSync(file, { force: true }); return json(res, { error: 'pas de son lisible dans ce fichier' }, 400); }
       const l = await sfxList(); return json(res, l.find(x => x.path === file));
+    }
+    if ((m = p.match(/^\/api\/sfx\/(\w+)\/fav$/)) && req.method === 'POST') {
+      const b = await body(req); const fav = loadFav();
+      if (b.fav) fav.add(m[1]); else fav.delete(m[1]);
+      fs.mkdirSync(SFX, { recursive: true }); fs.writeFileSync(SFX_FAV, JSON.stringify([...fav], null, 1));
+      SFXL.forEach(x => { if (x.id === m[1]) x.fav = !!b.fav; }); return json(res, { ok: true, fav: !!b.fav });
     }
     if ((m = p.match(/^\/api\/sfx\/(\w+)$/)) && req.method === 'DELETE') {
       const s = await sfxById(m[1]); if (!s || !s.mine) return json(res, { error: 'seuls tes propres sons peuvent être supprimés' }, 400);

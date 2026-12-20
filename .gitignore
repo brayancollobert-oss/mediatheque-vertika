@@ -4,3 +4,4 @@ node_modules/
 *.log
 references/
 bruitages/Mes sons/
+bruitages/favoris.json

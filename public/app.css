@@ -353,3 +353,10 @@ textarea:focus { border-color: var(--teal); }
 .sfxmarks { position: absolute; inset: 0; pointer-events: none; }
 .sfxmarks i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--teal); opacity: .9; }
 .sfxmarks i::after { content: ''; position: absolute; top: 3px; left: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 2px rgba(4,32,28,.6); }
+.fx-star { flex: none; width: 26px; height: 26px; border-radius: 7px; color: var(--tx3); font-size: 17px; line-height: 1; display: grid; place-items: center; }
+.fx-star:hover { color: var(--warn); background: var(--card2); }
+.fx-star.on { color: var(--warn); }
+.fx.isfav { border-color: rgba(255,181,71,.35); }
+.cats .fav-cat, .fav-h { color: var(--warn); }
+.fx-cats .fav-cat { border-color: rgba(255,181,71,.5); color: var(--warn); }
+.fx-cats .fav-cat.on { background: var(--warn); border-color: var(--warn); color: #241600; }
