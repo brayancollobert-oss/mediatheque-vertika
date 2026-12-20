@@ -319,9 +319,18 @@ function promptText(d) {
       if (x.replace) L.push(`     Remplacer ce rush par : ${x.replace.title} — ${x.replace.path} — ${x.replace.t1 > x.replace.t0 ? `passage ${tc(x.replace.t0)} → ${tc(x.replace.t1)}` : 'tout le clip'}`);
     });
   }
+  if (d.sfx?.length) {
+    L.push('');
+    L.push('Bruitages à ajouter (fichiers de la bibliothèque de bruitages de la médiathèque ; à mixer par-dessus le son existant, sans le couper) :');
+    d.sfx.forEach((x, i) => {
+      L.push(`  ${i + 1}. à ${tc(x.t)} — ${x.name} (${x.cat}), volume ${Math.round(x.vol * 100)} %${x.rush ? ` — sur le rush ${x.rush}` : ''}`);
+      L.push(`     Fichier : ${x.path}`);
+      if (x.note) L.push(`     Précision : ${x.note}`);
+    });
+  }
   L.push('');
   L.push(d.kind === 'motion' ? (d.rushChanges?.length ? 'Sur toute la vidéo :' : 'Ce que je veux changer :') : 'Ma note :');
-  L.push(d.text || (d.rushChanges?.length ? '(rien de plus)' : '(rien écrit)'));
+  L.push(d.text || (d.rushChanges?.length || d.sfx?.length ? '(rien de plus)' : '(rien écrit)'));
   L.push('');
   if (d.image) L.push(`Capture annotée : ${d.image}`);
   L.push(`Demande enregistrée : ${d.mdFile}`);
@@ -341,6 +350,24 @@ async function audioDur(file) {
   const r = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]);
   return Math.round((parseFloat(r.out) || 0) * 10) / 10;
 }
+// ------------------------------------------------------------------ bibliothèque de bruitages (dossier bruitages\<catégorie>\<nom>.wav|mp3…)
+const SFX = path.join(APP, 'bruitages');
+const SFX_MINE = 'Mes sons';
+const SFX_EXT = /\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i;
+const sfxDurs = new Map(); let SFXL = [];
+async function sfxList() {
+  const files = [];
+  let cats = []; try { cats = fs.readdirSync(SFX, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch {}
+  for (const c of cats) for (const n of fs.readdirSync(path.join(SFX, c))) if (SFX_EXT.test(n)) files.push([c, n]);
+  const out = [];
+  for (let i = 0; i < files.length; i += 8) out.push(...await Promise.all(files.slice(i, i + 8).map(async ([c, n]) => {
+    const file = path.join(SFX, c, n); const st = fs.statSync(file); const k = file + '|' + st.mtimeMs;
+    if (!sfxDurs.has(k)) sfxDurs.set(k, await audioDur(file));
+    return { id: sha('sfx:' + c + '/' + n), name: n.replace(/\.[^.]+$/, ''), cat: c, dur: sfxDurs.get(k), mine: c === SFX_MINE, path: file, added: st.mtimeMs };
+  })));
+  return SFXL = out;
+}
+const sfxById = async id => SFXL.find(x => x.id === id) || (await sfxList()).find(x => x.id === id);
 const STYLE_MONTAGE = path.join(APP, 'references', 'STYLE-MONTAGE.md');
 function montagePrompt(d) {
   const L = ['Nouveau montage à faire (Médiathèque Vertika : « Monter une vidéo »)', ''];
@@ -497,10 +524,34 @@ const server = http.createServer(async (req, res) => {
             change: (x.change || '').trim(), replace: rp ? { fileId: x.replace.fileId, title: x.replace.title, path: rp.path, t0: +x.replace.t0 || 0, t1: +x.replace.t1 || 0 } : null };
         }).filter(x => x.change || x.replace);
       }
+      if (Array.isArray(b.sfx) && b.sfx.length) {
+        d.sfx = [];
+        for (const x of b.sfx) { const s = await sfxById(x.id); if (s) d.sfx.push({ id: s.id, name: s.name, cat: s.cat, path: s.path, t: Math.max(0, +x.t || 0), vol: Math.min(2, Math.max(0.05, +x.vol || 1)), note: (x.note || '').trim(), rush: +x.rush || null }); }
+        d.sfx.sort((a, b2) => a.t - b2.t);
+      }
       d.prompt = promptText(d);
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
       const list = loadDem(); list.unshift(d); saveDem(list);
       return json(res, d);
+    }
+    if (p === '/api/sfx' && req.method === 'GET') return json(res, await sfxList());
+    if ((m = p.match(/^\/sfx\/(\w+)$/))) { const s = await sfxById(m[1]); return s ? sendFile(req, res, s.path, 'max-age=3600') : (res.writeHead(404), res.end()); }
+    if (p === '/api/sfx' && req.method === 'POST') {
+      const raw = (u.searchParams.get('name') || 'son').slice(0, 120);
+      const ext = (path.extname(raw).toLowerCase().match(SFX_EXT) || [])[0];
+      if (!ext) return json(res, { error: 'format non reconnu (mp3, wav, m4a, aac, ogg, flac)' }, 400);
+      const dir = path.join(SFX, SFX_MINE); fs.mkdirSync(dir, { recursive: true });
+      const base = path.basename(raw, path.extname(raw)).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim() || 'son';
+      let file = path.join(dir, base + ext); for (let k = 2; fs.existsSync(file); k++) file = path.join(dir, `${base} (${k})${ext}`);
+      let size = 0, tooBig = false;
+      await new Promise((ok, ko) => { const w = fs.createWriteStream(file); req.on('data', d => { size += d.length; if (size > 50e6 && !tooBig) { tooBig = true; req.unpipe(w); w.end(); } }); req.pipe(w); w.on('finish', ok); w.on('error', ko); });
+      if (tooBig) { fs.rmSync(file, { force: true }); return json(res, { error: 'son trop lourd (50 Mo max)' }, 400); }
+      if (!(await audioDur(file))) { fs.rmSync(file, { force: true }); return json(res, { error: 'pas de son lisible dans ce fichier' }, 400); }
+      const l = await sfxList(); return json(res, l.find(x => x.path === file));
+    }
+    if ((m = p.match(/^\/api\/sfx\/(\w+)$/)) && req.method === 'DELETE') {
+      const s = await sfxById(m[1]); if (!s || !s.mine) return json(res, { error: 'seuls tes propres sons peuvent être supprimés' }, 400);
+      fs.rmSync(s.path, { force: true }); await sfxList(); return json(res, { ok: true });
     }
     if (p === '/api/montage-audio' && req.method === 'POST') {
       const name = (u.searchParams.get('name') || 'audio').slice(0, 120);

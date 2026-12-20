@@ -15,6 +15,7 @@
     <button data-view="motions" class="on"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9z"/></svg>Motions<em id="n-motions"></em></button>
     <button data-view="clips"><svg viewBox="0 0 24 24"><path d="M3 20l6-9 4 5 3-4 5 8z"/><circle cx="16" cy="6" r="2"/></svg>Clips de grimpe<em id="n-clips"></em></button>
     <button data-view="requests"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4z"/></svg>Demandes<em id="n-req"></em></button>
+    <button data-view="sfx"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></svg>Bruitages<em id="n-sfx"></em></button>
   </nav>
   <div class="cats" id="cats"></div>
   <div class="side-foot">
@@ -66,6 +67,7 @@
       <div class="strip" id="strip"></div>
       <div class="sel" id="sel"><i class="h h0"></i><i class="h h1"></i><span id="sel-label"></span></div>
       <div class="marks" id="marks"></div>
+      <div class="sfxmarks" id="sfxmarks"></div>
       <div class="head" id="playhead"></div>
       <div class="hover-t" id="hover-t"></div>
     </div>
@@ -105,6 +107,11 @@
         <label>Clip à intégrer <small>(optionnel)</small></label>
         <div class="ins-list" id="ins-list"></div>
         <button type="button" class="pinbtn ins" id="b-ins"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Choisir une autre vidéo à intégrer</span></button>
+      </div>
+      <div class="field keep" id="sfx-field">
+        <label>Bruitages <small>(optionnel)</small></label>
+        <div class="sfx-list" id="sfx-list"></div>
+        <button type="button" class="pinbtn ins" id="b-sfx"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></svg><span id="b-sfx-l">Ajouter un bruitage ici</span></button>
       </div>
       <div class="field" id="types-field">
         <label>Type de changement</label>
@@ -165,6 +172,21 @@
     </div>
   </div>
 </div>
+
+<!-- Choix d'un bruitage -->
+<div id="sfxpk" class="picker" hidden>
+  <div class="pk-box fx-box">
+    <div class="pk-head">
+      <b id="fx-head">Ajouter un bruitage</b>
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="fx-q" placeholder="Rechercher un son…" autocomplete="off"></label>
+      <button class="ghost sm" type="button" id="fx-imp">Importer mes sons…</button>
+      <button class="icon" id="fx-close" type="button" title="Fermer (Échap)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="fx-cats" id="fx-cats"></div>
+    <div class="fx-body" id="fx-body"></div>
+  </div>
+</div>
+<input type="file" id="fx-file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac" multiple hidden>
 
 <div id="toast" class="toast"></div>
 <script src="/app.js"></script>

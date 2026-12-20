@@ -15,6 +15,7 @@ const TYPES_CLIP = ['À utiliser dans un reel', 'Passage à couper', 'Ralenti', 
 async function load(rescan) {
   S.cat_ = rescan ? await api('/api/rescan', { method: 'POST' }) : await api('/api/catalog');
   S.reqs = await api('/api/requests');
+  await loadSfx().catch(() => {});
   counts(); renderCats(); render(); proxyStatus(S.cat_.proxy);
 }
 function counts() {
@@ -31,6 +32,7 @@ const openReqs = it => S.reqs.filter(r => r.itemId === it.id && r.status !== 'fa
 function renderCats() {
   const box = $('#cats');
   if (S.view === 'requests' || S.view === 'montage') { box.innerHTML = ''; return; }
+  if (S.view === 'sfx') { box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${FX.list.length}</span></button>` + sfxCats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${FX.list.filter(x => x.cat === c).length}</span></button>`).join(''); return; }
   box.innerHTML = `<div class="lbl">Catégories</div><button data-cat="" class="${!S.cat ? 'on' : ''}">Tout <span>${items().length}</span></button>` +
     cats().map(c => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)} <span>${items().filter(i => i.category === c).length}</span></button>`).join('');
 }
@@ -50,8 +52,10 @@ function card(it) {
 }
 function render() {
   const grid = $('#grid');
-  $('#view-title').textContent = { motions: 'Motions', clips: 'Clips de grimpe', requests: 'Demandes de changement', montage: 'Monter une vidéo' }[S.view];
+  $('#view-title').textContent = { motions: 'Motions', clips: 'Clips de grimpe', requests: 'Demandes de changement', montage: 'Monter une vidéo', sfx: 'Bruitages' }[S.view];
   $('.tools').style.visibility = S.view === 'requests' || S.view === 'montage' ? 'hidden' : '';
+  $('#sort').style.display = S.view === 'sfx' ? 'none' : '';
+  if (S.view === 'sfx') return renderSfxLib();
   if (S.view === 'requests') return renderReqs();
   if (S.view === 'montage') return renderMontage();
   const q = S.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -83,7 +87,8 @@ function renderReqs() {
         <div class="tcs">${r.t1 > r.t0 ? `${tc(r.t0)} → ${tc(r.t1)}` : tc(r.t0)}${r.pins?.length ? ` · ${r.pins.length} repère(s)` : ''}${r.types?.length ? ' · ' + esc(r.types.join(', ')) : ''}</div>
         ${(r.rushChanges || []).map(x => `<div class="mt-rr"><b>Rush ${x.n}. ${esc(x.title)}</b> <span>${x.segs.map(g => `${tc(g[0])} → ${tc(g[1])}`).join(', ')}</span>
           ${x.change ? `<div><i>Changement</i>${esc(x.change)}</div>` : ''}${x.replace ? `<div><i>Remplacer par</i>${esc(x.replace.title)}</div>` : ''}</div>`).join('')}
-        ${r.text || !r.rushChanges?.length ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
+        ${r.text || (!r.rushChanges?.length && !r.sfx?.length) ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
+        ${r.sfx?.length ? `<div class="ins-sub">🔊 Bruitages : ${r.sfx.map(x => `<b>${esc(x.name)}</b> à ${tc(x.t)}${x.vol !== 1 ? ` (${Math.round(x.vol * 100)} %)` : ''}${x.note ? ' — ' + esc(x.note) : ''}`).join(' · ')}</div>` : ''}
         ${(r.inserts || []).map(x => `<div class="ins-sub">➕ À intégrer : <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
         ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
         <div class="sub">${new Date(r.created).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
@@ -125,7 +130,7 @@ function proxyStatus(p) {
 setInterval(async () => {
   const st = await api('/api/status').catch(() => null); if (!st) return;
   // l'interface a été améliorée : on recharge la fenêtre (sauf si une vidéo ou le choix d'un clip est ouvert)
-  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden) { location.reload(); return; }
+  if (st.ui && S.ui && st.ui !== S.ui && $('#player').hidden && $('#picker').hidden && $('#sfxpk').hidden) { location.reload(); return; }
   S.ui = S.ui || st.ui;
   S.cat_.proxy = st.proxy; proxyStatus(st.proxy);
   if (st.sig && S.cat_.sig && st.sig !== S.cat_.sig) {
@@ -198,7 +203,7 @@ V.crossOrigin = 'anonymous';
 // la vidéo passe par 127.0.0.1 (et non localhost) : le navigateur ouvre alors des connexions à part,
 // la lecture ne fait jamais la queue derrière les vignettes
 const MEDIA = location.hostname === 'localhost' ? `http://127.0.0.1:${location.port}` : '';
-const P = { t0: null, t1: null, pins: [], pinning: false, loop: false, types: new Set(), inserts: [] };
+const P = { t0: null, t1: null, pins: [], pinning: false, loop: false, types: new Set(), inserts: [], sfx: [] };
 function openItem(it, verId, after) {
   S.item = it; S.ver = it.versions.find(v => v.id === verId) || ver(it);
   $('#player').hidden = false;
@@ -211,6 +216,7 @@ function openItem(it, verId, after) {
   $('#text-label').textContent = isM ? 'Ce que tu veux changer' : 'Ta note';
   $('#text').placeholder = isM ? 'Ex. : le mot « jambes » arrive trop tôt, cale-le sur la voix. Monte un peu le texte.' : 'Ex. : garde ce passage pour le prochain reel sur les pieds, en ralenti.';
   $('#types').innerHTML = (isM ? TYPES_MOTION : TYPES_CLIP).map(t => `<button type="button">${esc(t)}</button>`).join('');
+  $('#sfx-field').style.display = isM ? '' : 'none';
   resetAsk(); setAskMode(it.montage ? 'rush' : 'all'); $('#ask-mode').hidden = !it.montage; loadVersion(after);
 }
 // ------------------------------------------------------------------ retouche rush par rush (vidéos sorties de « Monter une vidéo »)
@@ -352,7 +358,7 @@ $('#pin-list').addEventListener('click', e => {
 });
 $('#types').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; b.classList.toggle('on'); b.classList.contains('on') ? P.types.add(b.textContent) : P.types.delete(b.textContent); });
 
-function resetAsk() { P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
+function resetAsk() { P.sfx = []; renderSfx(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
 
 // capture annotée (image au début du passage ou au moment courant, avec repères)
 async function snapshot() {
@@ -381,7 +387,7 @@ $('#ask').addEventListener('submit', async e => {
   const text = $('#text').value.trim();
   const mt = RE.mode === 'rush' && S.item.montage;
   const rushChanges = mt ? mt.rushes.filter(x => (RE.ch[x.n] || '').trim() || RE.repl[x.n]).map(x => ({ n: x.n, title: x.title, path: x.path, fileId: x.fileId, script: x.script, segs: rushSegs(x.n), change: (RE.ch[x.n] || '').trim(), replace: RE.repl[x.n] || null })) : [];
-  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
+  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length && !P.sfx.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
   const btn = $('#b-send'); btn.disabled = true;
   try {
     const png = await snapshot();
@@ -389,7 +395,8 @@ $('#ask').addEventListener('submit', async e => {
     const d = await api('/api/requests', { method: 'POST', body: {
       kind: it.kind, itemId: it.id, fileId: S.ver.id, title: it.title, versionLabel: S.ver.label,
       project: it.kind === 'motion' ? it.dir : null,
-      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null } });
+      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null,
+      sfx: P.sfx.map(x => ({ id: x.id, t: x.t, vol: x.vol, note: x.note, rush: mt ? rushAt(x.t) : null })) } });
     if (d.error) throw new Error(d.error);
     let copied = true; try { await navigator.clipboard.writeText(d.prompt); } catch { copied = false; }
     S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs(); resetAsk(); if (RE.mode === 'rush') setAskMode('rush');
@@ -424,6 +431,10 @@ $('#b-open').onclick = () => api('/api/open', { method: 'POST', body: { fileId: 
 
 // clavier
 document.addEventListener('keydown', e => {
+  if (!$('#sfxpk').hidden) {
+    if (e.key === 'Escape') { if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.value) return document.activeElement.blur(); closeSfxPick(); }
+    return;
+  }
   if (!$('#picker').hidden) {
     const typing2 = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
     if (e.key === 'Escape') { if (typing2) return document.activeElement.blur(); return closePicker(); }
@@ -683,5 +694,131 @@ async function sendMontage() {
   } catch (err) { toast('Oups : ' + esc(err.message)); }
   btn.disabled = false;
 }
+
+// ------------------------------------------------------------------ bruitages
+// bibliothèque (onglet Bruitages) + bruitages placés sur la vidéo dans une demande de changement
+const FX = { list: [], cat: null, q: '', at: 0, playing: null, audio: new Audio() };
+const SFX_ORDER = ['Mes sons', 'Transitions', 'Impacts', 'Pops et clics', 'Appli et interface', 'Montées et tension', 'Effets', 'Escalade'];
+const PLAY_I = '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>', STOP_I = '<svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>';
+async function loadSfx() { const l = await api('/api/sfx'); const o = c => (SFX_ORDER.indexOf(c) + 1) || 99; FX.list = l.sort((a, b) => o(a.cat) - o(b.cat) || a.cat.localeCompare(b.cat, 'fr') || a.name.localeCompare(b.name, 'fr')); $('#n-sfx').textContent = FX.list.length || ''; }
+const sfxCats = () => [...new Set(FX.list.map(x => x.cat))].sort((a, b) => ((SFX_ORDER.indexOf(a) + 1) || 99) - ((SFX_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b, 'fr'));
+const nrm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const sfxFilter = (cat, q) => FX.list.filter(x => (!cat || x.cat === cat) && (!q || nrm(x.name + ' ' + x.cat).includes(nrm(q))));
+function playSfx(id, vol = 1) {
+  const a = FX.audio;
+  if (FX.playing === id && !a.paused) { a.pause(); FX.playing = null; return markPlaying(); }
+  a.src = '/sfx/' + id; a.volume = Math.min(1, vol); a.play().catch(() => {}); FX.playing = id; markPlaying();
+}
+FX.audio.addEventListener('ended', () => { FX.playing = null; markPlaying(); });
+function markPlaying() { document.querySelectorAll('[data-play]').forEach(b => { const on = b.dataset.play === FX.playing; b.classList.toggle('on', on); b.innerHTML = on ? STOP_I : PLAY_I; }); }
+const sfxTile = (x, pick) => `<div class="fx" data-fx="${x.id}"><button type="button" class="fx-play" data-play="${x.id}" title="Écouter">${PLAY_I}</button>
+  <div class="fx-i"><b>${esc(x.name)}</b><span>${esc(x.cat)} · ${secs(x.dur)}</span></div>
+  ${pick ? `<button type="button" class="mini fx-add" data-place="${x.id}">Placer</button>` : x.mine ? `<button type="button" class="fx-del" data-delfx="${x.id}" title="Supprimer ce son">✕</button>` : ''}</div>`;
+
+// onglet Bruitages
+function renderSfxLib() {
+  const l = sfxFilter(S.cat, S.q), cs = sfxCats().filter(c => l.some(x => x.cat === c));
+  $('#grid').innerHTML = `<div class="fxlib">
+    <div class="adrop fx-drop" id="fx-drop"><svg viewBox="0 0 24 24"><path d="M12 3v11M8 10l4 4 4-4M5 17v3h14v-3"/></svg><div><b>Ajoute tes propres sons</b><span>Glisse des fichiers ici (mp3, wav, m4a…) : ils vont dans « Mes sons ».</span></div><button class="ghost" id="fx-pick">Choisir des fichiers…</button></div>
+    <p class="hint">Clique sur ▶ pour écouter. Pour mettre un son dans une vidéo : ouvre-la, place-toi au bon moment et clique sur « Ajouter un bruitage » dans la demande de changement.</p>
+    ${cs.length ? cs.map(c => { const g = l.filter(x => x.cat === c); return `<div class="group"><h2>${esc(c)} <span>${g.length}</span></h2><div class="fx-grid">${g.map(x => sfxTile(x)).join('')}</div></div>`; }).join('') : '<div class="empty">Aucun son ne correspond.</div>'}</div>`;
+  markPlaying();
+}
+$('#grid').addEventListener('click', async e => {
+  if (S.view !== 'sfx') return;
+  const pl = e.target.closest('[data-play]'); if (pl) return playSfx(pl.dataset.play);
+  if (e.target.closest('#fx-pick')) return $('#fx-file').click();
+  const del = e.target.closest('[data-delfx]');
+  if (del) { const x = FX.list.find(s => s.id === del.dataset.delfx); if (!confirm(`Supprimer « ${x.name} » de tes sons ?`)) return; const r = await api('/api/sfx/' + x.id, { method: 'DELETE' }); if (r.error) return toast('Oups : ' + esc(r.error)); await loadSfx(); renderCats(); render(); }
+});
+async function uploadSfx(files) {
+  let ok = 0;
+  for (const f of files) {
+    if (!/\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i.test(f.name)) { toast(`« ${esc(f.name)} » n'est pas un son (mp3, wav, m4a, aac, ogg, flac)`); continue; }
+    toast(`Ajout de « ${esc(f.name)} »…`, 2000);
+    const d = await fetch('/api/sfx?name=' + encodeURIComponent(f.name), { method: 'POST', body: f }).then(r => r.json()).catch(err => ({ error: err.message }));
+    if (d.error) toast('Oups : ' + esc(d.error)); else ok++;
+  }
+  await loadSfx();
+  if (S.view === 'sfx' && $('#player').hidden) { renderCats(); render(); }
+  if (!$('#sfxpk').hidden) { FX.cat = ok ? 'Mes sons' : FX.cat; renderSfxPick(); }
+  if (ok) toast(`✓ ${ok} son${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} dans « Mes sons »`);
+}
+$('#fx-file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) uploadSfx(f); };
+['dragover', 'drop'].forEach(t => window.addEventListener(t, e => {
+  const on = (S.view === 'sfx' && $('#player').hidden) || !$('#sfxpk').hidden;
+  if (!on || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault(); document.querySelector('#fx-drop')?.classList.toggle('over', t === 'dragover');
+  if (t === 'drop' && e.dataTransfer.files.length) uploadSfx([...e.dataTransfer.files]);
+}));
+
+// choisir un bruitage depuis le lecteur
+const rushAt = t => ((S.item?.montage?.plans || {})[S.ver?.id] || []).find(x => t >= x.start && t < x.end)?.rush || null;
+function openSfxPick() {
+  FX.at = V.currentTime; V.pause(); setPinning(false);
+  $('#fx-head').textContent = `Ajouter un bruitage à ${tc(FX.at)}`;
+  $('#sfxpk').hidden = false; renderSfxPick(); setTimeout(() => $('#fx-q').focus(), 30);
+}
+function renderSfxPick() {
+  $('#fx-cats').innerHTML = `<button type="button" data-fc="" class="${!FX.cat ? 'on' : ''}">Tout</button>` + sfxCats().map(c => `<button type="button" data-fc="${esc(c)}" class="${FX.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('');
+  const l = sfxFilter(FX.cat, FX.q);
+  $('#fx-body').innerHTML = l.length ? `<div class="fx-grid">${l.map(x => sfxTile(x, true)).join('')}</div>` : '<div class="empty">Aucun son ne correspond.</div>';
+  markPlaying();
+}
+function closeSfxPick() { FX.audio.pause(); FX.playing = null; $('#sfxpk').hidden = true; }
+$('#b-sfx').onclick = openSfxPick;
+$('#fx-close').onclick = closeSfxPick;
+$('#fx-imp').onclick = () => $('#fx-file').click();
+$('#sfxpk').addEventListener('mousedown', e => { if (e.target.id === 'sfxpk') closeSfxPick(); });
+$('#fx-q').addEventListener('input', e => { FX.q = e.target.value; renderSfxPick(); });
+$('#fx-cats').addEventListener('click', e => { const b = e.target.closest('[data-fc]'); if (b) { FX.cat = b.dataset.fc || null; renderSfxPick(); } });
+$('#fx-body').addEventListener('click', e => {
+  const pl = e.target.closest('[data-play]'); if (pl) return playSfx(pl.dataset.play);
+  const tile = e.target.closest('[data-place]') || (e.detail === 2 && e.target.closest('.fx'));
+  if (!tile) return;
+  const x = FX.list.find(s => s.id === (tile.dataset.place || tile.dataset.fx)); if (!x) return;
+  P.sfx.push({ id: x.id, name: x.name, cat: x.cat, dur: x.dur, t: FX.at, vol: 1, note: '' }); P.sfx.sort((a, b) => a.t - b.t);
+  closeSfxPick(); renderSfx();
+  toast(`✓ « ${esc(x.name)} » placé à ${tc(FX.at)} — lance la lecture pour l'entendre avec la vidéo`);
+});
+
+// bruitages placés dans la demande
+function renderSfx() {
+  $('#sfx-list').innerHTML = P.sfx.map((x, i) => `<div class="sfx-item">
+    <button type="button" class="fx-play" data-play="${x.id}" data-i="${i}" title="Écouter">${PLAY_I}</button>
+    <div class="sfx-m"><b>${esc(x.name)}</b>
+      <div class="sfx-r"><button type="button" class="mini tsg" data-go="${i}" title="Aller à ce moment">⏱ ${tc(x.t)}</button><button type="button" class="mini" data-here="${i}" title="Déplacer le son au moment affiché dans la vidéo">Caler ici</button>${RE.mode === 'rush' && rushAt(x.t) ? `<span class="sfx-rush">rush ${rushAt(x.t)}</span>` : ''}</div>
+      <label class="sfx-vol">Volume <input type="range" min="10" max="150" step="5" value="${Math.round(x.vol * 100)}" data-vol="${i}"><em>${Math.round(x.vol * 100)} %</em></label>
+      <input class="sfx-note" data-note="${i}" placeholder="Précision (optionnel)" value="${esc(x.note)}"></div>
+    <button type="button" class="x" data-rm="${i}" title="Retirer">✕</button></div>`).join('');
+  const d = V.duration || S.ver?.dur || 1;
+  $('#sfxmarks').innerHTML = P.sfx.map(x => `<i style="left:${100 * x.t / d}%" title="${esc(x.name)} · ${tc(x.t)}"></i>`).join('');
+  $('#b-sfx-l').textContent = P.sfx.length ? `Ajouter un autre bruitage à ${tc(V.currentTime)}` : `Ajouter un bruitage à ${tc(V.currentTime)}`;
+  markPlaying();
+}
+$('#sfx-list').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +(b.dataset.i ?? b.dataset.go ?? b.dataset.here ?? b.dataset.rm), x = P.sfx[i]; if (!x) return;
+  if (b.dataset.play) return playSfx(x.id, x.vol);
+  if (b.dataset.go != null) { V.pause(); V.currentTime = x.t; }
+  if (b.dataset.here != null) { x.t = V.currentTime; P.sfx.sort((a, c) => a.t - c.t); renderSfx(); }
+  if (b.dataset.rm != null) { P.sfx.splice(i, 1); renderSfx(); }
+});
+$('#sfx-list').addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.vol != null) { P.sfx[+t.dataset.vol].vol = +t.value / 100; t.nextElementSibling.textContent = t.value + ' %'; }
+  if (t.dataset.note != null) P.sfx[+t.dataset.note].note = t.value;
+});
+V.addEventListener('timeupdate', () => { if (S.item) $('#b-sfx-l').textContent = `${P.sfx.length ? 'Ajouter un autre bruitage' : 'Ajouter un bruitage'} à ${tc(V.currentTime)}`; });
+// pré-écoute : pendant la lecture, chaque bruitage placé se déclenche à son moment
+let fxLast = 0;
+V.addEventListener('play', () => { fxLast = V.currentTime - 0.01; });
+(function fxLoop() {
+  if (S.item && P.sfx.length && !V.paused && !V.muted) {
+    const t = V.currentTime;
+    for (const x of P.sfx) if (x.t > fxLast && x.t <= t && t - x.t < 0.3) { const a = new Audio('/sfx/' + x.id); a.volume = Math.min(1, x.vol); a.play().catch(() => {}); }
+  }
+  fxLast = V.currentTime; requestAnimationFrame(fxLoop);
+})();
 
 load();
