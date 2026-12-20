@@ -387,7 +387,7 @@ async function sfxList() {
 }
 const sfxById = async id => SFXL.find(x => x.id === id) || (await sfxList()).find(x => x.id === id);
 // ------------------------------------------------------------------ bibliothèque de GIF (dossier gifs\<catégorie>\<nom>.gif)
-// les aperçus légers (cache\gif) sont faits à la demande, UN PAR UN, en priorité basse, avec une pause entre chaque
+// les images d'aperçu (cache\gif) sont faites UNE PAR UNE, en priorité basse, avec une pause entre chaque
 const GIFS = path.join(APP, 'gifs');
 const GIF_MINE = 'Mes GIF';
 const GIF_FAV = path.join(GIFS, 'favoris.json');
@@ -409,7 +409,8 @@ function gifList() {
   return GIFL = out;
 }
 const gifById = id => GIFL.find(x => x.id === id) || gifList().find(x => x.id === id);
-const gifJobs = new Map(); let gifChain = Promise.resolve();
+// file d'attente : une seule commande ffmpeg à la fois, en priorité basse ; ce que la page demande passe avant le préchauffage
+const GQ = { hi: [], lo: [], busy: false };
 function runLow(cmd, args) {
   return new Promise(res => {
     const p = spawn(cmd, args, { windowsHide: true });
@@ -417,26 +418,83 @@ function runLow(cmd, args) {
     p.on('close', code => res(code)); p.on('error', () => res(-1));
   });
 }
-const gifPrevOut = g => path.join(GIF_PREV, `${g.id}-${g.v}.gif`);
+function gifQueue(out, make, hi) {
+  if (fs.existsSync(out)) return;
+  if (hi) { const k = GQ.lo.findIndex(t => t.out === out); if (k >= 0) GQ.hi.push(...GQ.lo.splice(k, 1)); else if (!GQ.hi.some(t => t.out === out)) GQ.hi.push({ out, make }); }
+  else if (!GQ.hi.some(t => t.out === out) && !GQ.lo.some(t => t.out === out)) GQ.lo.push({ out, make });
+  gifWork();
+}
+async function gifWork() {
+  if (GQ.busy) return; GQ.busy = true;
+  try {
+    for (let t; (t = GQ.hi.shift() || GQ.lo.shift());) {
+      if (fs.existsSync(t.out) || gifFailed.has(t.out)) continue;
+      const tmp = t.out.replace(/(\.\w+)$/, `.${process.pid}.tmp$1`);
+      await runLow('ffmpeg', ['-v', 'error', '-y', '-nostdin', '-threads', '1', '-filter_threads', '1', ...t.make(tmp)]);
+      try { if (fs.statSync(tmp).size) fs.renameSync(tmp, t.out); } catch {}
+      try { fs.unlinkSync(tmp); } catch {}
+      if (!fs.existsSync(t.out)) gifFailed.add(t.out);
+      await new Promise(r => setTimeout(r, 300)); // laisse respirer le PC entre deux images
+    }
+  } finally { GQ.busy = false; }
+}
 const gifFailed = new Set();
-function gifPreview(g) {
-  const out = gifPrevOut(g);
-  if (fs.existsSync(out)) return Promise.resolve(out);
-  if (gifJobs.has(out)) return gifJobs.get(out);
-  const job = gifChain = gifChain.then(async () => {
-    if (fs.existsSync(out)) return out;
-    const tmp = out.replace(/\.gif$/, '.tmp.gif');
-    await runLow('ffmpeg', ['-v', 'error', '-y', '-threads', '1', '-filter_threads', '1', '-t', '6', '-i', g.path,
-      '-vf', 'fps=10,scale=200:200:force_original_aspect_ratio=decrease:flags=bilinear,split[a][b];[a]palettegen=max_colors=96:reserve_transparent=1[p];[b][p]paletteuse=dither=bayer:bayer_scale=3', tmp]);
-    try { if (fs.statSync(tmp).size) fs.renameSync(tmp, out); } catch {}
-    await new Promise(r => setTimeout(r, 350)); // laisse respirer le PC entre deux aperçus
-    if (!fs.existsSync(out)) { gifFailed.add(out); return null; }
-    return out;
-  }).catch(() => null).finally(() => gifJobs.delete(out));
-  gifJobs.set(out, job); return job;
+// image fixe (1re image, montrée tout de suite) et aperçu animé léger (montré seulement quand le GIF est à l'écran)
+const gifStillOut = g => path.join(GIF_PREV, `${g.id}-${g.v}.png`);
+const gifPrevOut = g => path.join(GIF_PREV, `${g.id}-${g.v}-l.gif`);
+const gifStill = (g, hi) => gifQueue(gifStillOut(g), tmp => ['-i', g.path, '-frames:v', '1', '-vf', 'scale=200:200:force_original_aspect_ratio=decrease', tmp], hi);
+const gifPreview = (g, hi) => gifQueue(gifPrevOut(g), tmp => ['-t', '5', '-i', g.path,
+  '-vf', 'fps=10,scale=160:160:force_original_aspect_ratio=decrease:flags=bilinear,split[a][b];[a]palettegen=max_colors=64:reserve_transparent=1:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle', tmp], hi);
+// préchauffage doux au démarrage : toutes les images fixes, puis tous les aperçus animés ; les vieux aperçus sont effacés
+function gifWarm() {
+  const l = gifList(), keep = new Set(l.flatMap(g => [path.basename(gifStillOut(g)), path.basename(gifPrevOut(g))]));
+  try { for (const f of fs.readdirSync(GIF_PREV)) if (!keep.has(f) && (!/\.tmp\./.test(f) || Date.now() - fs.statSync(path.join(GIF_PREV, f)).mtimeMs > 10 * 60e3)) fs.unlinkSync(path.join(GIF_PREV, f)); } catch {}
+  l.forEach(g => gifStill(g)); l.forEach(g => gifPreview(g));
 }
 const gifPlace = x => ({ pos: GIF_POS.includes(x.pos) ? x.pos : 'centre', size: Math.min(100, Math.max(10, Math.round(+x.size || 40))), note: (x.note || '').trim().slice(0, 500) });
 const gifLine = x => `${x.name} (${x.cat}) — position ${x.pos}, largeur ${x.size} % de l'image`;
+// ---------------------------------------------------------------- lancer Claude sur une demande (bouton « Lancer Claude »)
+// une session Claude Code en arrière-plan (claude --bg) traite la demande, en suivant la même méthode que la tâche « mediatheque-demandes »
+const CLAUDE = path.join(os.homedir(), '.local', 'bin', 'claude.exe');
+const SKILL_DEM = path.join(os.homedir(), '.claude', 'scheduled-tasks', 'mediatheque-demandes', 'SKILL.md');
+function runOut(args, ms = 20e3) {
+  return new Promise(res => {
+    let out = '', done = false;
+    const p = spawn(CLAUDE, args, { cwd: MD, windowsHide: true });
+    const end = code => { if (!done) { done = true; clearTimeout(t); res({ code, out }); } };
+    const t = setTimeout(() => { try { p.kill(); } catch {} end(-2); }, ms);
+    p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
+    p.on('close', end); p.on('error', () => end(-1));
+  });
+}
+let claudeAuth = { at: 0, ok: false };
+async function claudeLoggedIn() {
+  if (claudeAuth.ok && Date.now() - claudeAuth.at < 10 * 60e3) return true;
+  if (!fs.existsSync(CLAUDE)) return false;
+  const r = await runOut(['auth', 'status']);
+  let ok = false; try { ok = !!JSON.parse(r.out.slice(r.out.indexOf('{'))).loggedIn; } catch {}
+  claudeAuth = { at: Date.now(), ok }; return ok;
+}
+let claudeAgents = { at: 0, list: [] };
+async function claudeSessions() {
+  if (Date.now() - claudeAgents.at < 5e3) return claudeAgents.list;
+  const r = await runOut(['agents', '--json', '--all']);
+  let list = []; try { list = JSON.parse(r.out.slice(r.out.indexOf('['))); } catch {}
+  return (claudeAgents = { at: Date.now(), list }).list;
+}
+const stripAnsi = s => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\r/g, '');
+function claudeTask(d) {
+  return [
+    `Traite UNE demande de la Médiathèque Vertika : celle dont l'id est « ${d.id} »${d.kind === 'montage' ? ' (un montage à faire)' : ''}.`,
+    `Brayan l'a lancée lui-même avec le bouton « Lancer Claude » de la médiathèque.`,
+    `Méthode : lis d'abord en entier ${SKILL_DEM} et suis-le, avec deux différences :`,
+    `- saute l'étape 1 (ne regarde pas les autres demandes) : traite seulement celle-ci, même si son statut est déjà « en cours » ;`,
+    `- tout ce que Brayan n'a pas rempli dans la demande est laissé à ton choix : décide toi-même, sans poser de question.`,
+    `Le détail de la demande : ${path.join(DEM, d.id, 'demande.md')} (et son entrée dans ${DEM_INDEX}).`,
+    `Ménage le PC (Brayan peut jouer en même temps) : lance ffmpeg et les rendus en priorité basse (par ex. PowerShell : Start-Process -Priority BelowNormal, ou ffmpeg -threads 4), un seul gros calcul à la fois.`,
+    `À la fin, mets bien la demande à « faite » avec la réponse et le fichier de sortie dans demandes.json : la médiathèque l'affiche toute seule.`,
+  ].join('\n');
+}
 const STYLE_MONTAGE = path.join(APP, 'references', 'STYLE-MONTAGE.md');
 function montagePrompt(d) {
   const L = ['Nouveau montage à faire (Médiathèque Vertika : « Monter une vidéo »)', ''];
@@ -450,14 +508,16 @@ function montagePrompt(d) {
     L.push('  Ne le remplace pas et ne le double pas par une voix de synthèse : cale les rushes dessus.');
   } else L.push('Voix off : pas d\'audio fourni, enregistre la voix off avec le texte écrit sous chaque rush.');
   L.push(`Style de montage : suis ${STYLE_MONTAGE} (d'après les 4 reels de référence)`);
+  L.push('RÈGLE : tout ce que Brayan n\'a pas rempli est laissé à ton choix (passage du clip, texte à l\'écran, effets, bruitages, GIF, rythme).');
+  L.push('  Ne bloque pas et ne demande pas : décide toi-même en suivant le style, pour que la vidéo soit la meilleure possible.');
   L.push('');
   L.push(`Rushes, dans l'ordre (${d.rushes.length}) :`);
   d.rushes.forEach((x, i) => {
     L.push(`  ${i + 1}. ${x.title} (${x.category})`);
     L.push(`     Fichier : ${x.path}`);
-    L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : tout le clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s)`}`);
-    L.push(`     ${d.audio ? 'Passage de l\'audio sur ce plan' : 'Voix off sur ce plan'} : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : (d.audio ? '(pas précisé : répartis l\'audio au mieux)' : '(pas de voix sur ce plan)')}`);
-    L.push(`     Consigne pour ce plan : ${x.consigne || '(aucune)'}`);
+    L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : libre, choisis le meilleur moment du clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s en tout)`}`);
+    L.push(`     ${d.audio ? 'Passage de l\'audio sur ce plan' : 'Voix off sur ce plan'} : ${x.script ? '« ' + x.script.replace(/\s*\n\s*/g, ' ') + ' »' : (d.audio ? '(pas précisé : répartis l\'audio au mieux)' : '(libre : voix ou non sur ce plan, à toi de voir)')}`);
+    L.push(`     Consigne pour ce plan : ${x.consigne || '(libre : fais au mieux, textes, effets, bruitages et GIF à ton choix)'}`);
     (x.gifs || []).forEach(g => {
       L.push(`     GIF à incruster sur ce plan : ${gifLine(g)}, ${{ tout: 'pendant tout le plan', début: 'au début du plan', milieu: 'au milieu du plan', fin: 'à la fin du plan' }[g.when]} (≈ ${g.dur.toFixed(1).replace('.', ',')} s)${g.note ? ' — ' + g.note : ''}`);
       L.push(`        Fichier : ${g.path}`);
@@ -468,7 +528,7 @@ function montagePrompt(d) {
   L.push(d.script || '(pas écrit : transcris l\'audio pour les sous-titres)');
   L.push('');
   L.push('Consignes pour toute la vidéo :');
-  L.push(d.consignes || '(aucune : suis les règles habituelles du style et fais au mieux)');
+  L.push(d.consignes || '(libre : suis les règles habituelles du style et fais au mieux)');
   L.push('');
   L.push(`Demande enregistrée : ${d.mdFile}`);
   return L.join('\n');
@@ -649,13 +709,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/gifs' && req.method === 'GET') return json(res, gifList());
     if ((m = p.match(/^\/gif\/(\w+)$/))) { const g = gifById(m[1]); return g ? sendFile(req, res, g.path, 'max-age=3600') : (res.writeHead(404), res.end()); }
-    if ((m = p.match(/^\/gif\/(\w+)\/apercu$/))) {
+    if ((m = p.match(/^\/gif\/(\w+)\/(apercu|image)$/))) {
       const g = gifById(m[1]); if (!g) { res.writeHead(404); return res.end(); }
-      // aperçu prêt → envoyé ; sinon on le met dans la file et on répond tout de suite (l'image réessaie), pour ne jamais bloquer les connexions du navigateur
-      const out = gifPrevOut(g);
+      // prête → envoyée ; sinon elle passe en tête de file et on répond tout de suite (la page réessaie), pour ne jamais bloquer le navigateur
+      const anim = m[2] === 'apercu', out = anim ? gifPrevOut(g) : gifStillOut(g);
       if (fs.existsSync(out)) return sendFile(req, res, out, 'max-age=86400');
       if (gifFailed.has(out)) return sendFile(req, res, g.path, 'max-age=3600');
-      gifPreview(g); res.writeHead(503, { 'retry-after': '2', 'cache-control': 'no-store' }); return res.end();
+      (anim ? gifPreview : gifStill)(g, true); res.writeHead(503, { 'retry-after': '2', 'cache-control': 'no-store' }); return res.end();
     }
     if (p === '/api/gifs' && req.method === 'POST') {
       const raw = (u.searchParams.get('name') || 'gif').slice(0, 120);
@@ -746,6 +806,40 @@ const server = http.createServer(async (req, res) => {
       const list = loadDem(); list.unshift(d); saveDem(list);
       return json(res, d);
     }
+    if (p === '/api/claude' && req.method === 'GET') {
+      const ok = await claudeLoggedIn(), ss = ok ? await claudeSessions() : [];
+      const ids = new Set(loadDem().map(d => d.claude?.id).filter(Boolean));
+      return json(res, { installed: fs.existsSync(CLAUDE), loggedIn: ok, sessions: ss.filter(x => ids.has(x.id)).map(x => ({ id: x.id, status: x.status, state: x.state })) });
+    }
+    if (p === '/api/claude/login' && req.method === 'POST') {
+      // ouvre une fenêtre de connexion : Brayan se connecte lui-même dans son navigateur
+      spawn('cmd.exe', ['/c', 'start', '"Connexion Claude"', 'cmd', '/k', `"${CLAUDE}" auth login`], { cwd: MD, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+      claudeAuth = { at: 0, ok: false };
+      return json(res, { ok: true });
+    }
+    if ((m = p.match(/^\/api\/requests\/([\w-]+)\/claude$/)) && req.method === 'POST') {
+      const list = loadDem(); const i = list.findIndex(x => x.id === m[1]);
+      if (i < 0) return json(res, { error: 'demande introuvable' }, 404);
+      if (!fs.existsSync(CLAUDE)) return json(res, { error: 'Claude Code n\'est pas installé sur ce PC' }, 400);
+      if (!(await claudeLoggedIn())) return json(res, { error: 'login' }, 409);
+      const d = list[i];
+      if (d.claude?.id && (await claudeSessions()).some(x => x.id === d.claude.id && x.state !== 'done' && x.status !== 'exited')) return json(res, { error: 'Claude travaille déjà sur cette demande' }, 409);
+      const name = `Médiathèque · ${(d.kind === 'montage' ? 'montage ' : '') + (d.title || d.id)}`.slice(0, 80);
+      const r = await runOut(['--bg', '-n', name, '--permission-mode', 'auto', '--add-dir', DESK, claudeTask(d)], 60e3);
+      const id = (stripAnsi(r.out).match(/backgrounded\s*·\s*(\w+)/) || [])[1];
+      if (!id) return json(res, { error: 'Claude n\'a pas pu démarrer : ' + stripAnsi(r.out).trim().slice(-300) }, 500);
+      const l2 = loadDem(), k = l2.findIndex(x => x.id === d.id);
+      if (k >= 0) { l2[k].claude = { id, name, at: new Date().toISOString() }; if (l2[k].status !== 'faite') l2[k].status = 'en cours'; else { l2[k].status = 'en cours'; delete l2[k].reponse; delete l2[k].sortie; } saveDem(l2); }
+      claudeAgents.at = 0;
+      return json(res, l2[k] || d);
+    }
+    if ((m = p.match(/^\/api\/requests\/([\w-]+)\/claude\/log$/))) {
+      const d = loadDem().find(x => x.id === m[1]);
+      if (!d?.claude?.id) return json(res, { error: 'pas de session Claude' }, 404);
+      const r = await runOut(['logs', d.claude.id]);
+      const lines = stripAnsi(r.out).split('\n').map(x => x.replace(/\s+$/, '')).filter(x => x && !/^[─━\s]+$/.test(x));
+      return json(res, { text: lines.slice(-80).join('\n') });
+    }
     if ((m = p.match(/^\/api\/requests\/([\w-]+)$/))) {
       const list = loadDem(); const i = list.findIndex(x => x.id === m[1]);
       if (i < 0) return json(res, { error: 'introuvable' }, 404);
@@ -787,6 +881,7 @@ setInterval(() => {
 server.listen(PORT, '127.0.0.1', async () => {
   console.log(`Médiathèque prête : http://localhost:${PORT}`);
   scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null);
+  if (!process.env.MEDIA_NOWARM) setTimeout(gifWarm, 20e3);
 });
 // rescanne les dossiers toutes les 30 s : les nouveaux rendus et nouvelles versions apparaissent seuls
 setInterval(() => { if (!scanning) scanning = scan().catch(e => console.error('scan', e)).finally(() => scanning = null); }, 30e3);

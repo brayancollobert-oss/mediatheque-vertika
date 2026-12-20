@@ -437,3 +437,16 @@ textarea:focus { border-color: var(--teal); }
 .mt-gm b { display: block; font-size: 12px; margin-bottom: 4px; }
 .mt-gif .x { color: var(--tx3); padding: 2px 5px; } .mt-gif .x:hover { color: var(--red); }
 .mt-addgif { align-self: flex-start; }
+
+/* Lancer Claude */
+.cl-go { background: var(--teal); color: #04221e; border: 0; font-weight: 700; }
+.cl-go:disabled { opacity: .6; }
+.cl-run { margin-top: 8px; font-size: 12.5px; color: var(--teal); display: flex; align-items: center; gap: 8px; }
+.cl-run i { width: 8px; height: 8px; border-radius: 50%; background: var(--teal); animation: clp 1.2s ease-in-out infinite; flex: none; }
+.cl-run.off { color: var(--warn); display: block; }
+.cl-run a { color: inherit; }
+@keyframes clp { 50% { opacity: .25; } }
+.cl-log { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; z-index: 80; }
+.cl-card { width: min(900px, 92vw); max-height: 82vh; background: var(--card); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; }
+.cl-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.cl-card pre { margin: 0; padding: 14px 16px; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; color: var(--ink, #dfe6f0); }

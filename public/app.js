@@ -105,7 +105,9 @@ function renderReqs() {
         ${(r.inserts || []).map(x => `<div class="ins-sub">➕ À intégrer : <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
         ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
         <div class="sub">${new Date(r.created).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+        ${claudeLine(r)}
         <div class="acts">
+          ${claudeBtns(r)}
           <button class="ghost sm" data-act="copy">Copier pour Claude</button>
           <button class="ghost sm" data-act="goto">Voir le passage</button>
           <button class="ghost sm" data-act="toggle">${r.status === 'faite' ? 'Remettre à faire' : 'Marquer comme faite'}</button>
@@ -127,8 +129,10 @@ function reqMontage(r) {
       ${r.consignes ? `<div class="mt-lbl">Consignes pour toute la vidéo</div><div class="txt">${esc(r.consignes)}</div>` : ''}
       ${r.reponse ? `<div class="answer"><b>Réponse de Claude</b>${esc(r.reponse)}${r.sortie ? `<button class="ghost sm" data-act="out">Voir le résultat</button>` : ''}</div>` : ''}
       <div class="sub">${new Date(r.created).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+      ${claudeLine(r)}
       <div class="acts">
-        <button class="ghost sm" data-act="copy">Copier pour Claude</button>
+        ${claudeBtns(r)}
+          <button class="ghost sm" data-act="copy">Copier pour Claude</button>
         <button class="ghost sm" data-act="reuse">Reprendre dans « Monter une vidéo »</button>
         <button class="ghost sm" data-act="toggle">${r.status === 'faite' ? 'Remettre à faire' : 'Marquer comme faite'}</button>
         <button class="ghost sm" data-act="del">Supprimer</button>
@@ -202,6 +206,8 @@ $('#grid').addEventListener('click', async e => {
   if (a.dataset.act === 'goto') gotoReq(r);
   if (a.dataset.act === 'reuse') { M.title = r.title || ''; M.rushes = (r.rushes || []).filter(x => findFile(x.fileId)).map(x => ({ ...x, consigne: x.consigne || x.note || '' })); M.consignes = r.consignes || ''; M.audio = r.audio ? { id: r.audio.id, name: r.audio.name, dur: r.audio.dur } : null; saveM(); $('#grid').innerHTML = ''; goView('montage'); if (M.rushes.length < (r.rushes || []).length) toast('Certains rushes ne sont plus dans la médiathèque'); }
   if (a.dataset.act === 'out') api('/api/reveal', { method: 'POST', body: { path: r.sortie } });
+  if (a.dataset.act === 'claude') return launchClaude(r, a);
+  if (a.dataset.act === 'clog') return showClaudeLog(r);
 });
 const findItem = id => [...S.cat_.motions, ...S.cat_.clips].find(i => i.id === id);
 const findFile = fid => [...S.cat_.motions, ...S.cat_.clips].some(i => i.versions.some(v => v.id === fid));
@@ -611,7 +617,7 @@ function renderMontage() {
       <div class="cols" id="slots"></div><div class="mt-total" id="mt-total"></div></div>
     <div class="mt-sec"><h2>Consignes pour toute la vidéo <small class="muted">(optionnel)</small></h2>
       <p class="hint">Ce qui vaut pour l'ensemble : musique, format, textes à l'écran, fin…</p>
-      <textarea id="mt-cons" rows="3" placeholder="Ex. : gros texte jaune sur les mots clés, finir sur la fin commune Vertika."></textarea></div>
+      <textarea id="mt-cons" rows="3" placeholder="Ex. : gros texte jaune sur les mots clés. Tout ce que tu laisses vide, je le choisis moi-même."></textarea></div>
     <div class="mt-sec"><h2>Nom de la vidéo <small class="muted">(optionnel)</small></h2>
       <input class="mt-name" id="mt-title" placeholder="Ex. : Pousse avec les jambes" autocomplete="off"></div>
     <div class="mt-send"><button class="primary" id="mt-send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg>Envoyer le montage à Claude</button>
@@ -666,9 +672,9 @@ function renderSlots() {
     return `<div class="col"><div class="slot full" draggable="true" data-i="${i}" title="Cliquer pour remplacer · glisser pour déplacer">
       <img src="/thumb/${x.fileId}.jpg" alt=""><span class="n">${i + 1}</span><button class="x" data-del="${i}" title="Retirer">✕</button>
       <div class="cap">${esc(x.title)}<small>${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : `tout le clip (${dur(x.dur)})`}</small></div></div>
-      <label>${M.audio ? 'Ce que dit l\'audio ici' : 'Voix off'}</label><textarea data-f="script" data-i="${i}" rows="4" placeholder="${M.audio ? 'Les mots de ton audio qui tombent sur ce plan…' : 'Ce que la voix dit sur ce plan…'}">${esc(x.script || '')}</textarea>
+      <label>${M.audio ? 'Ce que dit l\'audio ici' : 'Voix off'}</label><textarea data-f="script" data-i="${i}" rows="4" placeholder="${M.audio ? 'Les mots de ton audio qui tombent sur ce plan… (vide = je répartis moi-même)' : 'Ce que la voix dit sur ce plan… (vide = je choisis)'}">${esc(x.script || '')}</textarea>
       <div class="vh" data-vh="${i}">${voiceHint(x)}</div>
-      <label>Consigne</label><textarea data-f="consigne" data-i="${i}" rows="3" placeholder="Ex. : ralenti, zoom sur les pieds, texte « bras tendus »…">${esc(x.consigne || '')}</textarea>
+      <label>Consigne</label><textarea data-f="consigne" data-i="${i}" rows="3" placeholder="Ex. : ralenti, zoom sur les pieds, texte « bras tendus »… (vide = je choisis)">${esc(x.consigne || '')}</textarea>
       ${mtGifs(x, i)}</div>`;
   }).join('');
   mtTotal();
@@ -1021,7 +1027,7 @@ load();
 
 // ------------------------------------------------------------------ GIF
 // bibliothèque (onglet GIF), GIF placés sur la vidéo dans une demande, GIF par rush dans « Monter une vidéo »
-// les aperçus sont fabriqués par le serveur un par un : tant qu'un aperçu n'est pas prêt, l'image réessaie toute seule
+// chaque GIF montre d'abord une image fixe ; il ne s'anime que lorsqu'il est visible à l'écran (moins lourd pour le PC)
 const GX = { list: [], cat: null, q: '', at: 0, target: null };
 const GIF_ORDER = ['Mes GIF', 'Réactions', 'Mèmes cultes', 'Victoire et fête', 'Effort et sport', 'Stickers et émojis'];
 const GIF_POS = ['haut gauche', 'haut centre', 'haut droite', 'centre gauche', 'centre', 'centre droite', 'bas gauche', 'bas centre', 'bas droite'];
@@ -1035,7 +1041,24 @@ function gxRetry(img) {
   const n = +(img.dataset.n || 0) + 1; img.dataset.n = n; if (n > 120) return;
   setTimeout(() => { if (img.isConnected) img.src = img.src.replace(/\?.*$/, '') + '?r=' + n; }, n < 4 ? 700 : 1500);
 }
-const gifImg = (id, cls = '') => `<img class="${cls}" loading="lazy" src="/gif/${id}/apercu" alt="" onerror="gxRetry(this)" onload="this.classList.add('ok')">`;
+const gifImg = (id, cls = '') => `<img class="${cls}" loading="lazy" src="/gif/${id}/image" data-gid="${id}" alt="" onerror="gxRetry(this)" onload="this.classList.add('ok')">`;
+// animation seulement à l'écran : on précharge l'aperçu animé, puis on remet l'image fixe quand le GIF sort de l'écran
+const GXR = {};
+const gxIO = new IntersectionObserver(es => es.forEach(e => gxAnim(e.target, e.isIntersecting)), { rootMargin: '80px' });
+function gxAnim(img, on) {
+  if (!img.isConnected) return gxIO.unobserve(img);
+  img.dataset.vis = on ? '1' : ''; clearTimeout(img._t);
+  const id = img.dataset.gid;
+  if (!on) { if (img.src.includes('/apercu')) { img.onerror = null; img.src = `/gif/${id}/image`; } return; }
+  if (img.src.includes('/apercu')) return;
+  if (GXR[id]) { img.onerror = null; img.src = GXR[id]; return; }
+  const n = (img._n = (img._n || 0) + 1), pre = new Image();
+  pre.onload = () => { GXR[id] = pre.src; if (img.dataset.vis && img.isConnected) { img.onerror = null; img.src = pre.src; } };
+  pre.onerror = () => { if (n < 80) img._t = setTimeout(() => img.dataset.vis && gxAnim(img, true), 2500); };
+  pre.src = `/gif/${id}/apercu?r=${n}`;
+}
+new MutationObserver(() => document.querySelectorAll('img[data-gid]:not([data-io])').forEach(i => { i.dataset.io = '1'; gxIO.observe(i); }))
+  .observe(document.body, { childList: true, subtree: true });
 const gifTile = (x, pick) => `<div class="gx${x.fav ? ' isfav' : ''}" data-gx="${x.id}" title="${esc(x.name)}${pick ? ' — double-clic pour le choisir' : ''}">
   <div class="gx-im">${gifImg(x.id)}</div>
   <div class="gx-i"><b>${esc(x.name)}</b>
@@ -1200,3 +1223,55 @@ $('#grid').addEventListener('click', e => {
   else g[d.k] = t.value;
   saveM(); if (ev === 'change' && d.k === 'when') renderSlots();
 }));
+
+// ------------------------------------------------------------------ « Lancer Claude » : une session Claude en arrière-plan traite la demande
+const CX = { at: 0, st: null };
+async function claudeState(force) {
+  if (!force && CX.st && Date.now() - CX.at < 15e3) return CX.st;
+  CX.st = await api('/api/claude').catch(() => null); CX.at = Date.now(); return CX.st;
+}
+const claudeSess = r => r.claude?.id && CX.st?.sessions?.find(x => x.id === r.claude.id);
+// la session tourne-t-elle encore ? (inconnue tant que l'état n'est pas chargé)
+const claudeAlive = r => { const s = claudeSess(r); return !!s && s.state !== 'done' && s.status !== 'exited'; };
+function claudeBtns(r) {
+  if (r.status === 'faite') return '';
+  if (r.claude?.id && (claudeAlive(r) || !CX.st)) return `<button class="ghost sm" data-act="clog">Voir où il en est</button>`;
+  return `<button class="sm cl-go" data-act="claude">▶ Lancer Claude</button>`;
+}
+function claudeLine(r) {
+  if (!r.claude?.id || r.status === 'faite') return '';
+  const since = new Date(r.claude.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (!CX.st || claudeAlive(r)) return `<div class="cl-run"><i></i>Claude travaille dessus depuis ${since}. Tu peux fermer la médiathèque : il continue tout seul.</div>`;
+  return `<div class="cl-run off">La session Claude lancée à ${since} s'est arrêtée sans finir. Regarde <a href="#" data-act="clog">ce qu'il a fait</a>, ou relance-la.</div>`;
+}
+async function launchClaude(r, btn) {
+  btn.disabled = true; btn.textContent = 'Démarrage…';
+  const d = await api(`/api/requests/${r.id}/claude`, { method: 'POST' });
+  if (d.error === 'login') {
+    btn.disabled = false; btn.textContent = '▶ Lancer Claude';
+    if (confirm('Avant la première fois, il faut connecter Claude sur ce PC (une seule fois).\n\nOuvrir la fenêtre de connexion ? Connecte-toi avec ton compte Claude dans le navigateur qui s\'ouvre, puis reclique sur « Lancer Claude ».')) await api('/api/claude/login', { method: 'POST' });
+    return;
+  }
+  if (d.error) { btn.disabled = false; btn.textContent = '▶ Lancer Claude'; return toast('Oups : ' + esc(d.error), 6000); }
+  toast('▶ Claude s\'est mis au travail sur « ' + esc(r.title || 'la demande') + ' ». Le résultat arrivera ici tout seul.', 6000);
+  await claudeState(true); S.reqs = await api('/api/requests'); counts(); render();
+}
+async function showClaudeLog(r) {
+  const box = document.createElement('div'); box.className = 'cl-log';
+  box.innerHTML = `<div class="cl-card"><div class="cl-h"><b>Ce que fait Claude : ${esc(r.title || '')}</b><button class="ghost sm" data-x>Fermer</button></div><pre>Chargement…</pre></div>`;
+  document.body.appendChild(box);
+  const pre = box.querySelector('pre');
+  const load = async () => { const d = await api(`/api/requests/${r.id}/claude/log`).catch(() => ({ error: 'pas de réponse' })); if (!box.isConnected) return; pre.textContent = d.text || d.error || '(rien pour l\'instant)'; pre.scrollTop = pre.scrollHeight; };
+  const t = setInterval(load, 5000); load();
+  const close = () => { clearInterval(t); box.remove(); };
+  box.addEventListener('click', e => { if (e.target === box || e.target.closest('[data-x]')) close(); });
+}
+// état des sessions Claude : rafraîchi quand l'onglet Demandes est ouvert et qu'une demande est en cours
+setInterval(async () => {
+  if (!S.reqs.some(r => r.claude?.id && r.status !== 'faite')) return;
+  const before = JSON.stringify(CX.st?.sessions || null);
+  await claudeState(true);
+  if (JSON.stringify(CX.st?.sessions || null) !== before && S.view === 'requests' && $('#player').hidden) render();
+}, 15e3);
+claudeState().then(() => { if (S.view === 'requests' && $('#player').hidden) render(); });
+
