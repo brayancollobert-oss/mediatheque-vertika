@@ -316,6 +316,36 @@ function promptText(d) {
   return L.join('\n');
 }
 
+function montagePrompt(d) {
+  const L = ['Nouveau montage à faire (Médiathèque Vertika : « Monter une vidéo »)', ''];
+  L.push(`Nom de la vidéo : ${d.title}`);
+  L.push(`Dossier où l'enregistrer : ${d.outDir}`);
+  L.push('  (crée ce dossier ; garde ce dossier de reel pour que la vidéo apparaisse toute seule dans la médiathèque)');
+  L.push('');
+  L.push(`Rushes, dans l'ordre (${d.rushes.length}) :`);
+  d.rushes.forEach((x, i) => {
+    L.push(`  ${i + 1}. ${x.title} (${x.category})`);
+    L.push(`     Fichier : ${x.path}`);
+    L.push(`     ${x.t1 > x.t0 ? `Passage à prendre : ${tc(x.t0)} → ${tc(x.t1)} (${(x.t1 - x.t0).toFixed(1).replace('.', ',')} s)` : `Passage à prendre : tout le clip (${(x.dur || 0).toFixed(1).replace('.', ',')} s)`}`);
+    if (x.note) L.push(`     Note : ${x.note}`);
+  });
+  L.push('');
+  L.push('Script de la voix off :');
+  L.push(d.script);
+  L.push('');
+  L.push('Consignes de montage :');
+  L.push(d.consignes || '(aucune : suis les règles habituelles du style et fais au mieux)');
+  L.push('');
+  L.push(`Demande enregistrée : ${d.mdFile}`);
+  return L.join('\n');
+}
+function nextReelDir(title) {
+  const root = path.join(SA, 'reels');
+  let n = 0; try { for (const e of fs.readdirSync(root)) { const m = e.match(/^(\d+)-/); if (m) n = Math.max(n, +m[1]); } } catch {}
+  const slug = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40).replace(/^-+|-+$/g, '') || 'montage';
+  return path.join(root, String(n + 1).padStart(2, '0') + '-' + slug);
+}
+
 // ---------------------------------------------------------------- HTTP
 let lastPing = Date.now();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4' };
@@ -412,6 +442,24 @@ const server = http.createServer(async (req, res) => {
         image, mdFile: path.join(dir, 'demande.md'),
       };
       d.prompt = promptText(d);
+      fs.writeFileSync(d.mdFile, d.prompt + '\n');
+      const list = loadDem(); list.unshift(d); saveDem(list);
+      return json(res, d);
+    }
+    if (p === '/api/montage' && req.method === 'POST') {
+      const b = await body(req);
+      const rushes = (b.rushes || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, dur: FILES.get(x.fileId).dur, t0: +x.t0 || 0, t1: +x.t1 || 0, note: (x.note || '').trim() }));
+      if (!rushes.length) return json(res, { error: 'aucun rush trouvé dans la médiathèque' }, 400);
+      if (!(b.script || '').trim()) return json(res, { error: 'le script de la voix off est vide' }, 400);
+      const now = new Date(); const pad = n => String(n).padStart(2, '0');
+      const title = (b.title || '').trim() || (b.script.trim().split(/[.!?\n]/)[0] || 'Montage').slice(0, 60).trim();
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}h${pad(now.getMinutes())}`;
+      const slug = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40).replace(/^-+|-+$/g, '');
+      const id = stamp + '-montage-' + slug + '-' + crypto.randomBytes(2).toString('hex');
+      const dir = path.join(DEM, id); fs.mkdirSync(dir, { recursive: true });
+      const d = { id, created: now.toISOString(), status: 'à faire', kind: 'montage', title, rushes, script: b.script.trim(), consignes: (b.consignes || '').trim(),
+        outDir: nextReelDir(title), t0: 0, t1: 0, image: null, mdFile: path.join(dir, 'demande.md') };
+      d.prompt = montagePrompt(d);
       fs.writeFileSync(d.mdFile, d.prompt + '\n');
       const list = loadDem(); list.unshift(d); saveDem(list);
       return json(res, d);

@@ -2,6 +2,8 @@
 
 Petite application de bureau (Windows) qui rassemble au même endroit toutes les vidéos Vertika : motions, reels et rushes d'escalade. On peut les parcourir par catégorie, les regarder, les télécharger et noter une demande de changement directement sur une image de la vidéo.
 
+**+ Monter une vidéo** : on aligne dans des carrés les rushes de la bibliothèque à utiliser (avec le passage à garder, dans l'ordre voulu), on écrit dessous le script de la voix off, puis des consignes de montage. Le tout part comme une demande de montage.
+
 ## Ce qu'il faut
 
 - Windows 10 ou 11

@@ -10,6 +10,7 @@
 <body>
 <aside class="side">
   <div class="brand"><img src="/logo.png" alt=""><div><b>Médiathèque</b><span>Vertika</span></div></div>
+  <button class="mk-btn" id="b-montage" data-view="montage"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Monter une vidéo</button>
   <nav class="nav">
     <button data-view="motions" class="on"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9z"/></svg>Motions<em id="n-motions"></em></button>
     <button data-view="clips"><svg viewBox="0 0 24 24"><path d="M3 20l6-9 4 5 3-4 5 8z"/><circle cx="16" cy="6" r="2"/></svg>Clips de grimpe<em id="n-clips"></em></button>
@@ -126,7 +127,7 @@
 <div id="picker" class="picker" hidden>
   <div class="pk-box">
     <div class="pk-head">
-      <b>Choisir la vidéo à intégrer</b>
+      <b id="pk-head-title">Choisir la vidéo à intégrer</b>
       <div class="seg" id="pk-kind"><button data-k="clips" class="on">Clips de grimpe</button><button data-k="motions">Motions</button></div>
       <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="pk-q" placeholder="Rechercher…" autocomplete="off"></label>
       <button class="icon" id="pk-close" title="Fermer (Échap)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -156,7 +157,7 @@
             <button type="button" class="mini x" id="pk-clear" title="Prendre tout le clip">✕</button>
           </div>
           <input id="pk-note" class="pk-note" placeholder="Où / comment l'intégrer ? (optionnel, ex. en ralenti à la place du plan du mur)">
-          <button class="primary" type="button" id="pk-add"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Ajouter ce passage à la demande</button>
+          <button class="primary" type="button" id="pk-add"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg><span>Ajouter ce passage à la demande</span></button>
         </div>
       </div>
     </div>
