@@ -301,6 +301,10 @@ function promptText(d) {
     L.push('Repères sur l\'image :');
     d.pins.forEach((p, i) => L.push(`  ${i + 1}. à ${tc(p.t)}, ${Math.round(p.x)} % depuis la gauche, ${Math.round(p.y)} % depuis le haut${p.note ? ' — ' + p.note : ''}`));
   }
+  if (d.marks?.length) {
+    L.push('Points et zones posés sur la barre de la vidéo (chacun est un endroit précis à changer) :');
+    d.marks.forEach((m, i) => L.push(`  ${i + 1}. ${m.t1 != null ? `zone ${tc(m.t)} → ${tc(m.t1)} (${(m.t1 - m.t).toFixed(1).replace('.', ',')} s)` : `point à ${tc(m.t)}`}${m.rush ? ` (rush ${m.rush})` : ''} — ${m.note || '(pas de note : regarde ce moment et déduis le changement du reste de la demande)'}`));
+  }
   if (d.types?.length) L.push(`Type : ${d.types.join(', ')}`);
   if (d.inserts?.length) {
     L.push(d.inserts.length > 1 ? 'Vidéos à intégrer :' : 'Vidéo à intégrer :');
@@ -343,7 +347,9 @@ function promptText(d) {
   }
   L.push('');
   L.push(d.kind === 'motion' ? (d.rushChanges?.length ? 'Sur toute la vidéo :' : 'Ce que je veux changer :') : 'Ma note :');
-  L.push(d.text || (d.rushChanges?.length || d.sfx?.length || d.gifs?.length ? '(rien de plus)' : '(rien écrit)'));
+  L.push(d.text || (d.rushChanges?.length || d.sfx?.length || d.gifs?.length || d.marks?.length || d.pins?.length || d.inserts?.length ? '(rien de plus)' : '(rien écrit)'));
+  L.push('');
+  L.push('Prends en compte TOUT ce qui est au-dessus (points et zones, repères, rush par rush, bruitages, GIF, clips, texte) dans une seule nouvelle version.');
   L.push('');
   if (d.image) L.push(`Capture annotée : ${d.image}`);
   L.push(`Demande enregistrée : ${d.mdFile}`);
@@ -646,6 +652,7 @@ const server = http.createServer(async (req, res) => {
         id, created: now.toISOString(), status: 'à faire', kind: b.kind, itemId: b.itemId, fileId: b.fileId,
         title: b.title, versionLabel: b.versionLabel, file: f.path, project: b.project || null,
         t0: +b.t0 || 0, t1: +b.t1 || 0, pins: b.pins || [], types: b.types || [],
+        marks: (Array.isArray(b.marks) ? b.marks : []).map(m => ({ t: Math.max(0, +m.t || 0), t1: m.t1 != null && +m.t1 > +m.t ? +m.t1 : null, note: String(m.note || '').trim().slice(0, 2000), rush: +m.rush || null })).sort((a, b2) => a.t - b2.t),
         inserts: (b.inserts || []).filter(x => FILES.get(x.fileId)).map(x => ({ itemId: x.itemId, fileId: x.fileId, title: x.title, category: x.category, path: FILES.get(x.fileId).path, t0: +x.t0 || 0, t1: +x.t1 || 0, note: (x.note || '').trim() })), text: (b.text || '').trim(),
         image, mdFile: path.join(dir, 'demande.md'),
       };

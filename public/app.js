@@ -100,6 +100,7 @@ function renderReqs() {
         ${(r.rushChanges || []).map(x => `<div class="mt-rr"><b>Rush ${x.n}. ${esc(x.title)}</b> <span>${x.segs.map(g => `${tc(g[0])} → ${tc(g[1])}`).join(', ')}</span>
           ${x.change ? `<div><i>Changement</i>${esc(x.change)}</div>` : ''}${x.replace ? `<div><i>Remplacer par</i>${esc(x.replace.title)}</div>` : ''}</div>`).join('')}
         ${r.text || (!r.rushChanges?.length && !r.sfx?.length && !r.gifs?.length) ? `<div class="txt">${esc(r.text || '(sans texte)')}</div>` : ''}
+        ${r.marks?.length ? `<div class="ins-sub">📍 Sur la barre : ${r.marks.map((m, k) => `<b>${k + 1}.</b> ${m.t1 != null ? `${tc(m.t)} → ${tc(m.t1)}` : tc(m.t)}${m.note ? ' — ' + esc(m.note) : ''}`).join(' · ')}</div>` : ''}
         ${r.gifs?.length ? `<div class="ins-sub">🎞 GIF : ${r.gifs.map(x => `<b>${esc(x.name)}</b> à ${tc(x.t)} (${String(x.dur).replace('.', ',')} s, ${esc(x.pos)}, ${x.size} %)${x.note ? ' — ' + esc(x.note) : ''}`).join(' · ')}</div>` : ''}
         ${r.sfx?.length ? `<div class="ins-sub">🔊 Bruitages : ${r.sfx.map(x => `<b>${esc(x.name)}</b> à ${tc(x.t)}${x.vol !== 1 ? ` (${Math.round(x.vol * 100)} %)` : ''}${x.note ? ' — ' + esc(x.note) : ''}`).join(' · ')}</div>` : ''}
         ${(r.inserts || []).map(x => `<div class="ins-sub">➕ À intégrer : <b>${esc(x.title)}</b> · ${x.t1 > x.t0 ? `${tc(x.t0)} → ${tc(x.t1)}` : 'tout le clip'}${x.note ? ' — ' + esc(x.note) : ''}</div>`).join('')}
@@ -222,9 +223,10 @@ V.crossOrigin = 'anonymous';
 // la vidéo passe par 127.0.0.1 (et non localhost) : le navigateur ouvre alors des connexions à part,
 // la lecture ne fait jamais la queue derrière les vignettes
 const MEDIA = location.hostname === 'localhost' ? `http://127.0.0.1:${location.port}` : '';
-const P = { t0: null, t1: null, pins: [], pinning: false, loop: false, types: new Set(), inserts: [], sfx: [], gifs: [] };
+const P = { t0: null, t1: null, pins: [], marks: [], pinning: false, loop: false, types: new Set(), inserts: [], sfx: [], gifs: [] };
 function openItem(it, verId, after) {
-  S.item = it; S.ver = it.versions.find(v => v.id === verId) || ver(it);
+  const dr = draftGet(it.id);
+  S.item = it; S.ver = it.versions.find(v => v.id === verId) || (dr && it.versions.find(v => v.id === dr.ver)) || ver(it);
   $('#player').hidden = false;
   $('#grid').innerHTML = ''; // stoppe le chargement des vignettes derrière le lecteur
   $('#p-cat').textContent = it.category + (it.tag ? ' · ' + it.tag : '');
@@ -237,13 +239,15 @@ function openItem(it, verId, after) {
   $('#types').innerHTML = (isM ? TYPES_MOTION : TYPES_CLIP).map(t => `<button type="button">${esc(t)}</button>`).join('');
   $('#sfx-field').style.display = isM ? '' : 'none';
   $('#gif-field').style.display = isM ? '' : 'none';
-  resetAsk(); setAskMode(it.montage ? 'rush' : 'all'); $('#ask-mode').hidden = !it.montage; loadVersion(after);
+  resetAsk(); setAskMode(it.montage ? 'rush' : 'all'); $('#ask-mode').hidden = !it.montage;
+  draftRestore(dr);
+  loadVersion(after);
 }
 // ------------------------------------------------------------------ retouche rush par rush (vidéos sorties de « Monter une vidéo »)
 const RE = { mode: 'all', ch: {}, repl: {} };
 const rushSegs = n => ((S.item?.montage?.plans || {})[S.ver?.id] || []).filter(x => x.rush === n).map(x => [x.start, x.end]);
 function setAskMode(m) {
-  RE.mode = m; RE.ch = {}; RE.repl = {};
+  RE.mode = m;
   document.querySelectorAll('#ask-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   $('#ask').classList.toggle('rushmode', m === 'rush');
   $('#rush-edit').hidden = m !== 'rush';
@@ -288,15 +292,16 @@ function loadVersion(after) {
   V.onerror = () => { $('#v-loading').classList.add('on'); $('#v-loading').textContent = 'Cette vidéo 4K est encore en préparation — réessaie dans une minute (barre en bas à gauche).'; };
   $('#v-loading').textContent = 'Chargement…';
   V.onloadeddata = () => {
-    $('#v-loading').classList.remove('on'); after?.(); after = null;
+    $('#v-loading').classList.remove('on');
+    if (after) { after(); after = null; } else if (V.currentTime > 0.01) V.currentTime = 0;
     if (!$('#strip').children.length) $('#strip').innerHTML = Array.from({ length: 14 }, (_, i) => `<img src="/frame/${v.id}/${i}.jpg" alt="">`).join('');
   };
   $('#t-dur').textContent = tc(v.dur);
-  drawMarks(); miniReqs(); if (RE.mode === 'rush') renderRushEdit();
+  drawMarks(); miniReqs(); renderTMarks(); if (P.t0 != null) setSel(P.t0, P.t1); if (RE.mode === 'rush') renderRushEdit();
 }
-function closePlayer() { V.pause(); V.removeAttribute('src'); V.load(); $('#player').hidden = true; setPinning(false); S.item = null; render(); }
+function closePlayer() { draftSave(); V.pause(); V.removeAttribute('src'); V.load(); $('#player').hidden = true; setPinning(false); S.item = null; render(); }
 $('#p-close').onclick = closePlayer;
-$('#p-versions').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const t = V.currentTime; S.ver = S.item.versions.find(v => v.id === b.dataset.v); document.querySelectorAll('#p-versions button').forEach(x => x.classList.toggle('on', x === b)); P.pins = []; renderPins(); loadVersion(() => { V.currentTime = Math.min(t, S.ver.dur); }); });
+$('#p-versions').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.ver = S.item.versions.find(v => v.id === b.dataset.v); document.querySelectorAll('#p-versions button').forEach(x => x.classList.toggle('on', x === b)); loadVersion(); });
 
 // lecture
 const playIco = () => $('#i-play').innerHTML = V.paused ? '<path d="M7 4l13 8-13 8z"/>' : '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
@@ -324,7 +329,8 @@ const TL = $('#timeline');
 const tAt = x => { const r = TL.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left) / r.width)) * (V.duration || S.ver?.dur || 0); };
 let drag = null;
 TL.addEventListener('mousedown', e => {
-  e.preventDefault();
+  if (e.button !== 0) return;
+  e.preventDefault(); tmClose();
   const h = e.target.closest('.h');
   if (h) drag = { mode: h.classList.contains('h0') ? 'h0' : 'h1' };
   else drag = { mode: 'new', x0: e.clientX, t0: tAt(e.clientX), moved: false };
@@ -378,7 +384,7 @@ $('#pin-list').addEventListener('click', e => {
 });
 $('#types').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; b.classList.toggle('on'); b.classList.contains('on') ? P.types.add(b.textContent) : P.types.delete(b.textContent); });
 
-function resetAsk() { P.sfx = []; renderSfx(); P.gifs = []; renderGifs(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
+function resetAsk() { P.marks = []; renderTMarks(); RE.ch = {}; RE.repl = {}; P.sfx = []; renderSfx(); P.gifs = []; renderGifs(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
 
 // capture annotée (image au début du passage ou au moment courant, avec repères)
 async function snapshot() {
@@ -405,25 +411,35 @@ async function snapshot() {
 $('#ask').addEventListener('submit', async e => {
   e.preventDefault();
   const text = $('#text').value.trim();
-  const mt = RE.mode === 'rush' && S.item.montage;
+  const mt = S.item.montage; // rush par rush : envoyé même si on est sur l'onglet « Toute la vidéo »
+  const go = (e.submitter || $('#b-send')).dataset.go === '1';
   const rushChanges = mt ? mt.rushes.filter(x => (RE.ch[x.n] || '').trim() || RE.repl[x.n]).map(x => ({ n: x.n, title: x.title, path: x.path, fileId: x.fileId, script: x.script, segs: rushSegs(x.n), change: (RE.ch[x.n] || '').trim(), replace: RE.repl[x.n] || null })) : [];
-  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.inserts.length && !P.sfx.length && !P.gifs.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
-  const btn = $('#b-send'); btn.disabled = true;
+  if (!text && !rushChanges.length && !P.pins.some(p => p.note) && !P.marks.length && !P.inserts.length && !P.sfx.length && !P.gifs.length) { (mt ? document.querySelector('#rush-edit textarea') : $('#text')).focus(); return toast(mt ? 'Écris ce que tu veux changer sous au moins un rush 🙂' : 'Écris ce que tu veux changer 🙂'); }
+  const btn = $('#b-send'), btn2 = $('#b-send2'); btn.disabled = btn2.disabled = true;
   try {
     const png = await snapshot();
     const it = S.item;
     const d = await api('/api/requests', { method: 'POST', body: {
       kind: it.kind, itemId: it.id, fileId: S.ver.id, title: it.title, versionLabel: S.ver.label,
       project: it.kind === 'motion' ? it.dir : null,
-      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts, types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null,
+      t0: P.t0 ?? 0, t1: P.t1 ?? 0, pins: P.pins, inserts: P.inserts,
+      marks: P.marks.map(m => ({ t: m.t, t1: m.t1, note: m.note, rush: mt ? rushAt(m.t) : null })), types: [...P.types], text, png, rushChanges, montageReq: mt ? mt.reqId : null,
       sfx: P.sfx.map(x => ({ id: x.id, t: x.t, vol: x.vol, note: x.note, rush: mt ? rushAt(x.t) : null })),
       gifs: P.gifs.map(x => ({ id: x.id, t: x.t, dur: x.dur, pos: x.pos, size: x.size, note: x.note, rush: mt ? rushAt(x.t) : null })) } });
     if (d.error) throw new Error(d.error);
     let copied = true; try { await navigator.clipboard.writeText(d.prompt); } catch { copied = false; }
-    S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs(); resetAsk(); if (RE.mode === 'rush') setAskMode('rush');
-    toast('✓ Demande envoyée à Claude — elle sera traitée automatiquement (sous ~30 min, suis-la dans l\'onglet Demandes)', 6000);
+    localStorage.removeItem('brouillon:' + it.id);
+    resetAsk(); if (RE.mode === 'rush') setAskMode('rush'); draftSave();
+    if (go) {
+      const c = await api(`/api/requests/${d.id}/claude`, { method: 'POST' });
+      if (c.error === 'login') toast('✓ Demande enregistrée. Pour que Claude la lance, connecte d\'abord Claude : onglet Demandes → « ▶ Lancer Claude ».', 8000);
+      else if (c.error) toast('✓ Demande enregistrée, mais Claude n\'a pas pu démarrer : ' + esc(c.error) + ' — relance-le depuis l\'onglet Demandes.', 8000);
+      else toast('▶ Demande envoyée : Claude s\'est mis au travail dessus. Le résultat arrivera tout seul (onglet Demandes).', 7000);
+      await claudeState(true);
+    } else toast('✓ Demande enregistrée. Lance-la quand tu veux avec « ▶ Lancer Claude » dans l\'onglet Demandes.', 6000);
+    S.reqs = await api('/api/requests'); counts(); drawMarks(); miniReqs();
   } catch (err) { toast('Oups : ' + esc(err.message)); }
-  btn.disabled = false;
+  btn.disabled = btn2.disabled = false;
 });
 function itemReqs() { return S.item ? S.reqs.filter(r => r.itemId === S.item.id) : []; }
 function drawMarks() {
@@ -473,6 +489,8 @@ document.addEventListener('keydown', e => {
   }
   if ($('#player').hidden) { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && S.view !== 'montage' && S.view !== 'requests') { e.preventDefault(); $('#q').focus(); } return; }
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (TM.pop) { if (e.key === 'Escape') { e.preventDefault(); tmClose(); } return; }
+  if (!typing && e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); return tmAddPoint(V.currentTime, true); }
   if (e.key === 'Escape') { if (typing) return document.activeElement.blur(); if (P.pinning) return setPinning(false); return closePlayer(); }
   if (typing) return;
   const k = e.key.toLowerCase();
@@ -1274,4 +1292,108 @@ setInterval(async () => {
   if (JSON.stringify(CX.st?.sessions || null) !== before && S.view === 'requests' && $('#player').hidden) render();
 }, 15e3);
 claudeState().then(() => { if (S.view === 'requests' && $('#player').hidden) render(); });
+// ------------------------------------------------------------------ points et zones sur la barre du bas (+ note au clic droit)
+const TM = { pop: null };
+const tmLabel = m => m.t1 != null ? `${tc(m.t)} → ${tc(m.t1)}` : tc(m.t);
+function renderTMarks() {
+  const d = V.duration || S.ver?.dur || 1;
+  $('#tmarks').innerHTML = P.marks.map((m, i) => m.t1 != null
+    ? `<i data-tm="${i}" class="${m.note ? 'has' : ''}" style="left:${100 * m.t / d}%;width:${100 * (m.t1 - m.t) / d}%" title="${esc(`Zone ${i + 1} · ${tmLabel(m)}${m.note ? ' — ' + m.note : ' — clic droit pour une note'}`)}"><span>${i + 1}</span></i>`
+    : `<b data-tm="${i}" class="${m.note ? 'has' : ''}" style="left:${100 * m.t / d}%" title="${esc(`Point ${i + 1} · ${tc(m.t)}${m.note ? ' — ' + m.note : ' — clic droit pour une note'}`)}">${i + 1}</b>`).join('');
+  $('#tm-list').innerHTML = P.marks.map((m, i) => `<li><b class="${m.t1 != null ? 'z' : ''}">${i + 1}</b><em data-tmgo="${i}" title="Aller à ce moment">${tmLabel(m)}</em><input data-tmn="${i}" placeholder="Note pour ce changement…" value="${esc(m.note)}"><button type="button" data-tmdel="${i}" title="Retirer">✕</button></li>`).join('');
+}
+function tmSort() { const keep = TM.pop ? P.marks[TM.pop.i] : null; P.marks.sort((a, b) => a.t - b.t || (a.t1 ?? a.t) - (b.t1 ?? b.t)); if (keep) TM.pop.i = P.marks.indexOf(keep); return keep; }
+function tmAddPoint(t, pop) {
+  const m = { t: Math.round(t * 100) / 100, t1: null, note: '' };
+  P.marks.push(m); tmSort(); renderTMarks();
+  if (pop) tmOpen(P.marks.indexOf(m));
+  return m;
+}
+function tmAddZone(a, b, pop) {
+  let m = P.marks.find(x => x.t1 != null && Math.abs(x.t - a) < 0.05 && Math.abs(x.t1 - b) < 0.05);
+  if (!m) { m = { t: Math.round(a * 100) / 100, t1: Math.round(b * 100) / 100, note: '' }; P.marks.push(m); tmSort(); renderTMarks(); }
+  if (pop) tmOpen(P.marks.indexOf(m));
+  return m;
+}
+// petite fenêtre de note, posée au-dessus du repère
+function tmOpen(i) {
+  tmClose(); V.pause();
+  const m = P.marks[i]; if (!m) return;
+  const el = document.querySelector(`#tmarks [data-tm="${i}"]`), r = (el || TL).getBoundingClientRect();
+  const box = document.createElement('div'); box.className = 'tm-pop';
+  box.innerHTML = `<div class="tm-ph"><b>${m.t1 != null ? 'Zone' : 'Point'} ${i + 1}</b><span>${tmLabel(m)}</span></div>
+    <textarea rows="3" placeholder="Ce que tu veux changer ici…">${esc(m.note)}</textarea>
+    <div class="tm-pb"><button type="button" class="ghost sm" data-tmx="del">Supprimer</button><span class="grow"></span><button type="button" class="primary sm" data-tmx="ok">OK</button></div>`;
+  document.body.appendChild(box);
+  const w = box.offsetWidth, h = box.offsetHeight;
+  box.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  box.style.top = Math.max(8, r.top - h - 10) + 'px';
+  TM.pop = { box, i };
+  const ta = box.querySelector('textarea');
+  ta.addEventListener('input', () => { const x = P.marks[TM.pop.i]; if (x) { x.note = ta.value; renderTMarksSoft(); } });
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); tmClose(); } });
+  box.addEventListener('click', e => {
+    const b = e.target.closest('[data-tmx]'); if (!b) return;
+    if (b.dataset.tmx === 'del') { P.marks.splice(TM.pop.i, 1); TM.pop = null; box.remove(); renderTMarks(); return; }
+    tmClose();
+  });
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 20);
+}
+// pendant la frappe : met à jour la liste sans la redessiner (garde le curseur)
+function renderTMarksSoft() {
+  const i = TM.pop?.i; const inp = document.querySelector(`#tm-list input[data-tmn="${i}"]`); if (inp) inp.value = P.marks[i].note;
+  const el = document.querySelector(`#tmarks [data-tm="${i}"]`); if (el) el.classList.toggle('has', !!P.marks[i].note);
+}
+function tmClose() { if (!TM.pop) return; TM.pop.box.remove(); TM.pop = null; renderTMarks(); }
+document.addEventListener('mousedown', e => { if (TM.pop && !e.target.closest('.tm-pop') && !e.target.closest('#timeline')) tmClose(); });
+window.addEventListener('resize', tmClose);
+TL.addEventListener('dblclick', e => { if (e.target.closest('.h') || e.target.closest('[data-tm]')) return; tmAddPoint(tAt(e.clientX), true); });
+TL.addEventListener('contextmenu', e => {
+  e.preventDefault(); drag = null;
+  const mk = e.target.closest('[data-tm]'); if (mk) return tmOpen(+mk.dataset.tm);
+  const t = tAt(e.clientX);
+  // clic droit dans la zone sélectionnée : on la garde comme zone ; sinon : un point à cet endroit
+  if (P.t0 != null && P.t1 != null && t >= P.t0 && t <= P.t1) return tmAddZone(P.t0, P.t1, true);
+  tmAddPoint(t, true);
+});
+$('#b-tpt').onclick = () => tmAddPoint(V.currentTime, true);
+$('#b-tzone').onclick = () => { if (P.t0 == null || P.t1 == null) return toast('Sélectionne d\'abord une zone en glissant sur la barre du bas'); tmAddZone(P.t0, P.t1, true); };
+$('#tm-list').addEventListener('input', e => { const i = e.target.dataset.tmn; if (i != null && P.marks[i]) { P.marks[i].note = e.target.value; const el = document.querySelector(`#tmarks [data-tm="${i}"]`); if (el) el.classList.toggle('has', !!e.target.value); } });
+$('#tm-list').addEventListener('click', e => {
+  const del = e.target.closest('[data-tmdel]'); if (del) { tmClose(); P.marks.splice(+del.dataset.tmdel, 1); return renderTMarks(); }
+  const go = e.target.closest('[data-tmgo]'); if (go) { const m = P.marks[+go.dataset.tmgo]; V.pause(); if (m.t1 != null) setSel(m.t, m.t1); V.currentTime = m.t; }
+});
 
+// ------------------------------------------------------------------ brouillon : tout ce qui est rempli reste, même en changeant de vidéo ou de page
+let DRAFT_LAST = '';
+function draftGet(id) { try { return JSON.parse(localStorage.getItem('brouillon:' + id) || 'null'); } catch { return null; } }
+function draftData() {
+  return { ver: S.ver?.id, mode: RE.mode, text: $('#text').value, types: [...P.types], pins: P.pins, marks: P.marks, sfx: P.sfx, gifs: P.gifs, inserts: P.inserts, ch: RE.ch, repl: RE.repl, t0: P.t0, t1: P.t1 };
+}
+const draftEmpty = d => !d.text.trim() && !d.types.length && !d.pins.length && !d.marks.length && !d.sfx.length && !d.gifs.length && !d.inserts.length && !Object.values(d.ch).some(v => (v || '').trim()) && !Object.keys(d.repl).length;
+function draftSave() {
+  if (!S.item) return;
+  const d = draftData(), j = JSON.stringify(d); if (j === DRAFT_LAST) return; DRAFT_LAST = j;
+  const empty = draftEmpty(d);
+  try { empty ? localStorage.removeItem('brouillon:' + S.item.id) : localStorage.setItem('brouillon:' + S.item.id, j); } catch {}
+  $('#draft-st').textContent = empty ? '' : '✓ Brouillon gardé automatiquement'; $('#b-draft-clear').hidden = empty;
+}
+function draftRestore(d) {
+  DRAFT_LAST = '';
+  if (!d) { $('#draft-st').textContent = ''; $('#b-draft-clear').hidden = true; return; }
+  P.pins = d.pins || []; P.marks = d.marks || []; P.sfx = d.sfx || []; P.gifs = d.gifs || []; P.inserts = d.inserts || [];
+  RE.ch = d.ch || {}; RE.repl = d.repl || {};
+  P.types = new Set(d.types || []); document.querySelectorAll('#types button').forEach(b => b.classList.toggle('on', P.types.has(b.textContent)));
+  $('#text').value = d.text || '';
+  if (S.item.montage && d.mode) setAskMode(d.mode);
+  renderPins(); renderTMarks(); renderSfx(); renderGifs(); renderInserts();
+  P.t0 = d.t0 ?? null; P.t1 = d.t1 ?? null; setSel(P.t0, P.t1);
+  if (!draftEmpty({ ...d, text: d.text || '', types: d.types || [], pins: P.pins, marks: P.marks, sfx: P.sfx, gifs: P.gifs, inserts: P.inserts, ch: RE.ch, repl: RE.repl })) toast('Brouillon retrouvé : tout ce que tu avais mis est là', 3200);
+  draftSave();
+}
+setInterval(draftSave, 700);
+window.addEventListener('beforeunload', draftSave);
+$('#b-draft-clear').onclick = () => {
+  if (!confirm('Effacer tout ce que tu as rempli pour cette vidéo ?')) return;
+  localStorage.removeItem('brouillon:' + S.item.id); tmClose(); resetAsk(); setAskMode(RE.mode); draftSave();
+};

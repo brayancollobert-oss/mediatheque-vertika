@@ -71,10 +71,11 @@
       <div class="marks" id="marks"></div>
       <div class="sfxmarks" id="sfxmarks"></div>
       <div class="gifmarks" id="gifmarks"></div>
+      <div class="tmarks" id="tmarks"></div>
       <div class="head" id="playhead"></div>
       <div class="hover-t" id="hover-t"></div>
     </div>
-    <div class="tl-hint">Clic = se placer · <b>glisser</b> sur la bande = sélectionner un passage · <kbd>I</kbd> début · <kbd>O</kbd> fin · <kbd>←</kbd><kbd>→</kbd> image par image</div>
+    <div class="tl-hint">Clic = se placer · <b>glisser</b> = sélectionner une zone · <b>double-clic</b> = poser un point · <b>clic droit</b> = ajouter une note (sur un point, une zone ou n'importe où) · <kbd>N</kbd> point ici · <kbd>I</kbd> début · <kbd>O</kbd> fin · <kbd>←</kbd><kbd>→</kbd> image par image</div>
   </div>
 
   <aside class="p-panel">
@@ -100,6 +101,11 @@
           <button type="button" class="mini" id="b-out" title="Fin du passage (O)">Fin ici</button>
           <button type="button" class="mini x" id="b-clear" title="Effacer la sélection">✕</button>
         </div>
+      </div>
+      <div class="field keep" id="tm-field">
+        <label>Points et zones sur la barre <small>(optionnel)</small></label>
+        <ol class="pin-list tm-list" id="tm-list"></ol>
+        <div class="tm-btns"><button type="button" class="mini" id="b-tpt" title="Point au moment affiché (N)">+ Point ici</button><button type="button" class="mini" id="b-tzone" title="Garde la zone sélectionnée sur la barre">+ Garder la zone sélectionnée</button></div>
       </div>
       <div class="field">
         <label>Repères sur l'image <small>(optionnel)</small></label>
@@ -129,8 +135,10 @@
         <label for="text" id="text-label">Ce que tu veux changer</label>
         <textarea id="text" rows="5" placeholder="Ex. : le mot « jambes » arrive trop tôt, décale-le sur la voix. Mets le texte un peu plus haut."></textarea>
       </div>
-      <button class="primary" type="submit" id="b-send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg>Envoyer à Claude</button>
-      <p class="ask-help">La demande part à Claude avec une capture annotée : elle est traitée automatiquement (sous ~30 min, tant que l'appli Claude est ouverte). Tu suis l'avancement dans l'onglet Demandes.</p>
+      <button class="primary" type="submit" id="b-send" data-go="1"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg>Envoyer et lancer Claude</button>
+      <button class="ghost sm send2" type="submit" id="b-send2">Envoyer sans lancer (je le lancerai plus tard)</button>
+      <div class="draft-row"><span id="draft-st"></span><button type="button" class="mini x" id="b-draft-clear" hidden>Tout effacer</button></div>
+      <p class="ask-help">Tout ce que tu remplis (toute la vidéo, rush par rush, points, zones, repères, bruitages, GIF, clips) est gardé en brouillon, même si tu changes de vidéo ou de page, et part en entier dans la demande. Tu suis l'avancement dans l'onglet Demandes.</p>
     </form>
 
     <div class="prev">
