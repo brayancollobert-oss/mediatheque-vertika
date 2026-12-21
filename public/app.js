@@ -384,7 +384,7 @@ $('#pin-list').addEventListener('click', e => {
 });
 $('#types').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; b.classList.toggle('on'); b.classList.contains('on') ? P.types.add(b.textContent) : P.types.delete(b.textContent); });
 
-function resetAsk() { P.marks = []; renderTMarks(); RE.ch = {}; RE.repl = {}; P.sfx = []; renderSfx(); P.gifs = []; renderGifs(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
+function resetAsk() { TM.start = null; P.marks = []; renderTMarks(); RE.ch = {}; RE.repl = {}; P.sfx = []; renderSfx(); P.gifs = []; renderGifs(); P.inserts = []; renderInserts(); P.pins = []; P.types.clear(); document.querySelectorAll('#types .on').forEach(b => b.classList.remove('on')); $('#text').value = ''; renderPins(); setSel(null, null); setPinning(false); }
 
 // capture annotée (image au début du passage ou au moment courant, avec repères)
 async function snapshot() {
@@ -489,6 +489,7 @@ document.addEventListener('keydown', e => {
   }
   if ($('#player').hidden) { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && S.view !== 'montage' && S.view !== 'requests') { e.preventDefault(); $('#q').focus(); } return; }
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (TM.start && e.key === 'Escape') { e.preventDefault(); TM.start = null; return renderTMarks(); }
   if (TM.pop) { if (e.key === 'Escape') { e.preventDefault(); tmClose(); } return; }
   if (!typing && e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); return tmAddPoint(V.currentTime, true); }
   if (e.key === 'Escape') { if (typing) return document.activeElement.blur(); if (P.pinning) return setPinning(false); return closePlayer(); }
@@ -1293,13 +1294,13 @@ setInterval(async () => {
 }, 15e3);
 claudeState().then(() => { if (S.view === 'requests' && $('#player').hidden) render(); });
 // ------------------------------------------------------------------ points et zones sur la barre du bas (+ note au clic droit)
-const TM = { pop: null };
+const TM = { pop: null, start: null };
 const tmLabel = m => m.t1 != null ? `${tc(m.t)} → ${tc(m.t1)}` : tc(m.t);
 function renderTMarks() {
   const d = V.duration || S.ver?.dur || 1;
   $('#tmarks').innerHTML = P.marks.map((m, i) => m.t1 != null
     ? `<i data-tm="${i}" class="${m.note ? 'has' : ''}" style="left:${100 * m.t / d}%;width:${100 * (m.t1 - m.t) / d}%" title="${esc(`Zone ${i + 1} · ${tmLabel(m)}${m.note ? ' — ' + m.note : ' — clic droit pour une note'}`)}"><span>${i + 1}</span></i>`
-    : `<b data-tm="${i}" class="${m.note ? 'has' : ''}" style="left:${100 * m.t / d}%" title="${esc(`Point ${i + 1} · ${tc(m.t)}${m.note ? ' — ' + m.note : ' — clic droit pour une note'}`)}">${i + 1}</b>`).join('');
+    : `<b data-tm="${i}" class="${m.note ? 'has' : ''}${m === TM.start ? ' start' : ''}" style="left:${100 * m.t / d}%" title="${esc(`Point ${i + 1} · ${tc(m.t)}${m.note ? ' — ' + m.note : ' — clic droit pour une note'}`)}">${i + 1}</b>`).join('');
   $('#tm-list').innerHTML = P.marks.map((m, i) => `<li><b class="${m.t1 != null ? 'z' : ''}">${i + 1}</b><em data-tmgo="${i}" title="Aller à ce moment">${tmLabel(m)}</em><input data-tmn="${i}" placeholder="Note pour ce changement…" value="${esc(m.note)}"><button type="button" data-tmdel="${i}" title="Retirer">✕</button></li>`).join('');
 }
 function tmSort() { const keep = TM.pop ? P.marks[TM.pop.i] : null; P.marks.sort((a, b) => a.t - b.t || (a.t1 ?? a.t) - (b.t1 ?? b.t)); if (keep) TM.pop.i = P.marks.indexOf(keep); return keep; }
@@ -1348,13 +1349,24 @@ function tmClose() { if (!TM.pop) return; TM.pop.box.remove(); TM.pop = null; re
 document.addEventListener('mousedown', e => { if (TM.pop && !e.target.closest('.tm-pop') && !e.target.closest('#timeline')) tmClose(); });
 window.addEventListener('resize', tmClose);
 TL.addEventListener('dblclick', e => { if (e.target.closest('.h') || e.target.closest('[data-tm]')) return; tmAddPoint(tAt(e.clientX), true); });
+// clic droit : le 1er pose un point de départ, le 2e pose le second point et crée la zone entre les deux (avec sa note)
 TL.addEventListener('contextmenu', e => {
   e.preventDefault(); drag = null;
-  const mk = e.target.closest('[data-tm]'); if (mk) return tmOpen(+mk.dataset.tm);
-  const t = tAt(e.clientX);
-  // clic droit dans la zone sélectionnée : on la garde comme zone ; sinon : un point à cet endroit
-  if (P.t0 != null && P.t1 != null && t >= P.t0 && t <= P.t1) return tmAddZone(P.t0, P.t1, true);
-  tmAddPoint(t, true);
+  const t = tAt(e.clientX), mk = e.target.closest('[data-tm]');
+  const s = TM.start; TM.start = null;
+  const si = s ? P.marks.indexOf(s) : -1;
+  if (si >= 0) {
+    if (Math.abs(t - s.t) < 0.15) { renderTMarks(); return tmOpen(si); } // même endroit : on garde un simple point
+    P.marks.splice(si, 1);
+    const a = Math.min(s.t, t), b = Math.max(s.t, t);
+    const z = { t: Math.round(a * 100) / 100, t1: Math.round(b * 100) / 100, note: s.note || '' };
+    P.marks.push(z); tmSort(); renderTMarks(); V.pause(); setSel(z.t, z.t1); V.currentTime = z.t; $("#toast").classList.remove("on");
+    return tmOpen(P.marks.indexOf(z));
+  }
+  if (mk) return tmOpen(+mk.dataset.tm);
+  tmClose(); V.pause(); V.currentTime = t;
+  TM.start = tmAddPoint(t, false); renderTMarks();
+  toast('Point posé. <b>Clic droit à un autre endroit</b> pour créer la zone entre les deux (Échap = garder juste ce point).', 4500);
 });
 $('#b-tpt').onclick = () => tmAddPoint(V.currentTime, true);
 $('#b-tzone').onclick = () => { if (P.t0 == null || P.t1 == null) return toast('Sélectionne d\'abord une zone en glissant sur la barre du bas'); tmAddZone(P.t0, P.t1, true); };

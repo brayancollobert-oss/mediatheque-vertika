@@ -467,3 +467,5 @@ textarea:focus { border-color: var(--teal); }
 .tm-pb { display: flex; gap: 6px; align-items: center; }
 .send2 { width: 100%; margin-top: 6px; justify-content: center; }
 .draft-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--teal); min-height: 22px; }
+.tmarks b.start { animation: tmst 1s ease-in-out infinite; box-shadow: 0 0 0 3px #fff; }
+@keyframes tmst { 50% { transform: scale(1.25); } }
